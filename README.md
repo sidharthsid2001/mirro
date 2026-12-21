@@ -1,2 +1,56 @@
-# mirro
+# Mirro
+
 A real-time collaborative whiteboard with CRDT synchronization and an AI facilitator.
+
+> **Project status:** Initial documentation and architecture planning. The features below are planned and are not represented as implemented until verified in the application.
+
+Mirro is being built for the AccioJob India AI Open Round 2 challenge. It aims to provide an infinite collaborative canvas where teams can brainstorm, run retrospectives, and design systems together, with edits synchronized in real time and AI assistance available on demand.
+
+## Planned capabilities
+
+- Workspaces, boards, share links, and server-enforced roles.
+- Infinite canvas with sticky notes, shapes, text, connectors, and frames.
+- Real-time collaboration using a CRDT, including presence and reconnect support.
+- Offline editing, persistence, snapshots, and version history.
+- Comments and mentions on board objects.
+- AI-assisted sticky-note clustering, text-to-diagram, and board summaries.
+
+## Planned technology direction
+
+The initial architecture is planned around a TypeScript web client, Cloudflare Workers API, Durable Objects for per-board realtime coordination, D1 for relational application data, Yjs for collaborative state, and an asynchronous AI integration. These choices will be validated during implementation against current platform limits and the challenge's evaluation requirements.
+
+## Feature status
+
+| Area | Status |
+|---|---|
+| Public repository | Complete |
+| Initial project documentation | In progress |
+| Authentication and workspace permissions | Planned |
+| Canvas interactions | Planned |
+| CRDT realtime synchronization | Planned |
+| Offline support and persistence | Planned |
+| Comments and mentions | Planned |
+| AI facilitator | Planned |
+| Deployment and evaluation endpoints | Planned |
+
+## Local setup
+
+Implementation instructions will be added after the application scaffold and package scripts are committed.
+
+## Environment variables
+
+A safe `.env.example` will be added alongside the first implementation that requires configuration. Never commit real API keys, tokens, or secrets.
+
+## Test accounts
+
+Test login instructions and evaluation role tokens will be documented after the authentication and evaluation-session endpoint are implemented. Do not put real credentials in this section.
+
+## AI usage log
+
+AI tools may be used to plan, scaffold, review, and debug the project. The implementation owner is responsible for understanding, testing, and validating every shipped change. Specific tools and contributions will be recorded as work progresses.
+
+## Challenge compatibility
+
+The required evaluation routes and response shapes must be preserved exactly as specified in the challenge brief. In particular, evaluation-session creation and board-object list/create/update operations must use the same collaborative state as the live canvas.
+
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the current architecture proposal and trade-offs.
