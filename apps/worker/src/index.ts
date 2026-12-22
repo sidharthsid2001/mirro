@@ -1,11 +1,15 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import type { HealthResponse } from '@mirro/shared';
+import { BoardIdSchema, type HealthResponse } from '@mirro/shared';
+import { MirroBoardDO } from './board-do';
 
 export interface Env {
   ENVIRONMENT?: string;
   ENABLE_EVAL_API?: string;
+  BOARD_DO: DurableObjectNamespace<MirroBoardDO>;
 }
+
+export { MirroBoardDO };
 
 export const app = new Hono<{ Bindings: Env }>();
 
@@ -27,12 +31,36 @@ function buildHealthPayload(env: Env): HealthResponse {
   };
 }
 
+function isLocalAnonWsAllowed(env: Env): boolean {
+  const environment = env.ENVIRONMENT ?? 'development';
+  return environment === 'development' || environment === 'test';
+}
+
 app.get('/health', (c) => {
   return c.json(buildHealthPayload(c.env));
 });
 
 app.get('/api/health', (c) => {
   return c.json(buildHealthPayload(c.env));
+});
+
+app.get('/api/boards/:boardId/ws', async (c) => {
+  if (!isLocalAnonWsAllowed(c.env)) {
+    return c.json({ error: 'Anonymous realtime route is disabled in this environment' }, 403);
+  }
+
+  const parsedBoardId = BoardIdSchema.safeParse(c.req.param('boardId'));
+  if (!parsedBoardId.success) {
+    return c.json({ error: 'Invalid board ID' }, 400);
+  }
+
+  if (c.req.header('Upgrade') !== 'websocket') {
+    return c.json({ error: 'Expected WebSocket upgrade' }, 426);
+  }
+
+  const id = c.env.BOARD_DO.idFromName(parsedBoardId.data);
+  const stub = c.env.BOARD_DO.get(id);
+  return stub.fetch(c.req.raw);
 });
 
 app.notFound((c) => {

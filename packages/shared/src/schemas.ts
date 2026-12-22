@@ -80,3 +80,39 @@ export const HealthResponseSchema = z.object({
   timestamp: z.string().min(1),
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+
+/**
+ * Validated board identifier for routing to a Durable Object instance.
+ */
+export const BoardIdSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^[a-zA-Z0-9_-]{1,64}$/,
+    'Board ID must be 1-64 alphanumeric, hyphen, or underscore characters',
+  );
+
+/**
+ * Binary WebSocket message type prefixes matching y-protocols conventions.
+ */
+export const WS_MESSAGE_SYNC = 0;
+export const WS_MESSAGE_AWARENESS = 1;
+
+/**
+ * Ephemeral collaborator presence metadata shared via Yjs Awareness.
+ */
+export const PresenceUserSchema = z.object({
+  name: z.string().trim().min(1).max(40),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+});
+export type PresenceUser = z.infer<typeof PresenceUserSchema>;
+
+/**
+ * Sticky note stored inside the shared Yjs board document.
+ */
+export const StickyNoteSchema = BoardObjectSchema.extend({
+  type: z.literal('sticky'),
+  color: z.string().min(1).max(32).default('#fef08a'),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type StickyNote = z.infer<typeof StickyNoteSchema>;

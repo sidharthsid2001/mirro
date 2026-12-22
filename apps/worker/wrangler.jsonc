@@ -7,16 +7,20 @@
     "ENVIRONMENT": "development",
     "ENABLE_EVAL_API": "false",
   },
-  // Future Phase 1: Durable Object binding for per-board Yjs coordination
-  // "durable_objects": {
-  //   "bindings": [
-  //     { "name": "BOARD_DO", "class_name": "MirroBoardDO" }
-  //   ]
-  // },
-  // "migrations": [
-  //   { "tag": "v1", "new_sqlite_classes": ["MirroBoardDO"] }
-  // ],
-  //
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BOARD_DO",
+        "class_name": "MirroBoardDO",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MirroBoardDO"],
+    },
+  ],
   // Future Phase 3: D1 database binding for relational metadata
   // "d1_databases": [
   //   { "binding": "DB", "database_name": "mirro-db", "database_id": "REPLACE_WITH_D1_ID" }

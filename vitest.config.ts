@@ -1,8 +1,29 @@
 import { defineConfig } from 'vitest/config';
+import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 
 export default defineConfig({
   test: {
-    include: ['tests/**/*.test.ts'],
-    environment: 'node',
+    projects: [
+      {
+        test: {
+          name: 'unit',
+          include: ['tests/shared.test.ts', 'tests/sync.test.ts'],
+          environment: 'node',
+        },
+      },
+      {
+        plugins: [
+          cloudflareTest({
+            wrangler: {
+              configPath: './apps/worker/wrangler.jsonc',
+            },
+          }),
+        ],
+        test: {
+          name: 'workers',
+          include: ['tests/worker.test.ts', 'tests/board-do.test.ts'],
+        },
+      },
+    ],
   },
 });

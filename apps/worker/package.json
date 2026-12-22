@@ -10,7 +10,10 @@
   },
   "dependencies": {
     "@mirro/shared": "0.1.0",
-    "hono": "5.0.4"
+    "hono": "5.0.4",
+    "lib0": "0.2.121",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20250408.0",
