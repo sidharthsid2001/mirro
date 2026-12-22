@@ -99,20 +99,95 @@ export const WS_MESSAGE_SYNC = 0;
 export const WS_MESSAGE_AWARENESS = 1;
 
 /**
+ * 2D point in world or screen space.
+ */
+export const PointSchema = z.object({
+  x: z.number().finite(),
+  y: z.number().finite(),
+});
+export type Point = z.infer<typeof PointSchema>;
+
+/**
  * Ephemeral collaborator presence metadata shared via Yjs Awareness.
  */
 export const PresenceUserSchema = z.object({
   name: z.string().trim().min(1).max(40),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  cursor: PointSchema.nullable().optional(),
+  selectedIds: z.array(z.string().min(1)).max(100).optional(),
 });
 export type PresenceUser = z.infer<typeof PresenceUserSchema>;
+
+const BaseCanvasObjectSchema = BoardObjectSchema.extend({
+  rotation: z.number().finite().default(0),
+  zIndex: z.number().int().default(0),
+  updatedAt: z.number().int().nonnegative(),
+});
 
 /**
  * Sticky note stored inside the shared Yjs board document.
  */
-export const StickyNoteSchema = BoardObjectSchema.extend({
+export const StickyNoteSchema = BaseCanvasObjectSchema.extend({
   type: z.literal('sticky'),
   color: z.string().min(1).max(32).default('#fef08a'),
+  fontSize: z.number().finite().min(10).max(72).default(15),
   updatedAt: z.number().int().nonnegative(),
 });
 export type StickyNote = z.infer<typeof StickyNoteSchema>;
+
+export const RectObjectSchema = BaseCanvasObjectSchema.extend({
+  type: z.literal('rect'),
+  fill: z.string().min(1).max(32).default('#dbeafe'),
+  stroke: z.string().min(1).max(32).default('#2563eb'),
+  strokeWidth: z.number().finite().min(0).max(24).default(2),
+});
+export type RectObject = z.infer<typeof RectObjectSchema>;
+
+export const EllipseObjectSchema = BaseCanvasObjectSchema.extend({
+  type: z.literal('ellipse'),
+  fill: z.string().min(1).max(32).default('#dcfce7'),
+  stroke: z.string().min(1).max(32).default('#16a34a'),
+  strokeWidth: z.number().finite().min(0).max(24).default(2),
+});
+export type EllipseObject = z.infer<typeof EllipseObjectSchema>;
+
+export const TextObjectSchema = BaseCanvasObjectSchema.extend({
+  type: z.literal('text'),
+  color: z.string().min(1).max(32).default('#0f172a'),
+  fontSize: z.number().finite().min(10).max(96).default(20),
+});
+export type TextObject = z.infer<typeof TextObjectSchema>;
+
+export const ConnectorObjectSchema = BaseCanvasObjectSchema.extend({
+  type: z.literal('connector'),
+  stroke: z.string().min(1).max(32).default('#334155'),
+  strokeWidth: z.number().finite().min(1).max(24).default(2.5),
+  startPoint: PointSchema,
+  endPoint: PointSchema,
+  startObjectId: z.string().min(1).max(128).nullable().optional(),
+  endObjectId: z.string().min(1).max(128).nullable().optional(),
+  arrowEnd: z.boolean().default(true),
+});
+export type ConnectorObject = z.infer<typeof ConnectorObjectSchema>;
+
+export const FrameObjectSchema = BaseCanvasObjectSchema.extend({
+  type: z.literal('frame'),
+  title: z.string().max(200).default('Frame'),
+  fill: z.string().min(1).max(32).default('#f8fafc'),
+  stroke: z.string().min(1).max(32).default('#94a3b8'),
+  strokeWidth: z.number().finite().min(0).max(24).default(2),
+});
+export type FrameObject = z.infer<typeof FrameObjectSchema>;
+
+/**
+ * Discriminated union of all six collaborative whiteboard object types.
+ */
+export const CanvasObjectSchema = z.discriminatedUnion('type', [
+  StickyNoteSchema,
+  RectObjectSchema,
+  EllipseObjectSchema,
+  TextObjectSchema,
+  ConnectorObjectSchema,
+  FrameObjectSchema,
+]);
+export type CanvasObject = z.infer<typeof CanvasObjectSchema>;
