@@ -21,8 +21,12 @@
       "new_sqlite_classes": ["MirroBoardDO"],
     },
   ],
-  // Future Phase 3: D1 database binding for relational metadata
-  // "d1_databases": [
-  //   { "binding": "DB", "database_name": "mirro-db", "database_id": "REPLACE_WITH_D1_ID" }
-  // ]
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mirro-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations",
+    },
+  ],
 }

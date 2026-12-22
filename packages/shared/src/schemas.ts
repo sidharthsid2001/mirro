@@ -52,11 +52,52 @@ export const BoardObjectSchema = z.object({
 });
 export type BoardObject = z.infer<typeof BoardObjectSchema>;
 
-export const CreateBoardObjectInputSchema = BoardObjectSchema.omit({ id: true });
+export const CreateBoardObjectInputSchema = BoardObjectSchema.omit({ id: true }).extend({
+  color: z.string().min(1).max(32).optional(),
+  fill: z.string().min(1).max(32).optional(),
+  stroke: z.string().min(1).max(32).optional(),
+  strokeWidth: z.number().finite().min(0).max(24).optional(),
+  fontSize: z.number().finite().min(10).max(96).optional(),
+  title: z.string().max(200).optional(),
+});
 export type CreateBoardObjectInput = z.infer<typeof CreateBoardObjectInputSchema>;
 
-export const UpdateBoardObjectInputSchema = CreateBoardObjectInputSchema.partial();
+export const UpdateBoardObjectInputSchema = CreateBoardObjectInputSchema.omit({
+  type: true,
+}).partial();
 export type UpdateBoardObjectInput = z.infer<typeof UpdateBoardObjectInputSchema>;
+
+export const CreateWorkspaceInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+});
+export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
+
+export const CreateBoardInputSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+});
+export type CreateBoardInput = z.infer<typeof CreateBoardInputSchema>;
+
+export const CreateShareLinkInputSchema = z.object({
+  role: BoardRoleSchema,
+  expiresInSeconds: z
+    .number()
+    .int()
+    .positive()
+    .max(60 * 60 * 24 * 30)
+    .optional(),
+});
+export type CreateShareLinkInput = z.infer<typeof CreateShareLinkInputSchema>;
+
+export const RedeemShareLinkInputSchema = z.object({
+  token: z.string().trim().min(10).max(256),
+});
+export type RedeemShareLinkInput = z.infer<typeof RedeemShareLinkInputSchema>;
+
+export const AuthSessionInputSchema = z.object({
+  displayName: z.string().trim().min(1).max(40),
+  email: z.string().trim().email().max(120).optional(),
+});
+export type AuthSessionInput = z.infer<typeof AuthSessionInputSchema>;
 
 /**
  * Exact response contract for POST /api/eval/session.

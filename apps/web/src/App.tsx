@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BoardIdSchema, type CanvasObject, type PresenceUser } from '@mirro/shared';
+import {
+  BoardIdSchema,
+  canPerformBoardAction,
+  type BoardRole,
+  type CanvasObject,
+  type PresenceUser,
+} from '@mirro/shared';
 import {
   MirroBoardProvider,
   type CollaboratorPresence,
@@ -15,6 +21,10 @@ function getInitialBoardId(): string {
   const param = new URLSearchParams(window.location.search).get('board');
   const parsed = BoardIdSchema.safeParse(param);
   return parsed.success ? parsed.data : 'demo-board';
+}
+
+function getInitialAuthToken(): string {
+  return new URLSearchParams(window.location.search).get('token')?.trim() ?? '';
 }
 
 function getOrCreateLocalUser(): PresenceUser {
@@ -48,6 +58,9 @@ function formatStatusLabel(status: ConnectionStatus): string {
 export function App() {
   const [boardId, setBoardId] = useState<string>(getInitialBoardId);
   const [boardInput, setBoardInput] = useState<string>(boardId);
+  const [authToken, setAuthToken] = useState<string>(getInitialAuthToken);
+  const [tokenInput, setTokenInput] = useState<string>(authToken);
+  const [role, setRole] = useState<BoardRole>('editor');
   const [localUser, setLocalUser] = useState<PresenceUser>(getOrCreateLocalUser);
   const localUserRef = useRef<PresenceUser>(localUser);
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
@@ -59,7 +72,7 @@ export function App() {
   const [provider, setProvider] = useState<MirroBoardProvider | null>(null);
 
   useEffect(() => {
-    const nextProvider = new MirroBoardProvider(boardId, localUserRef.current);
+    const nextProvider = new MirroBoardProvider(boardId, localUserRef.current, authToken || null);
     setProvider(nextProvider);
     setIdbSynced(nextProvider.indexeddb.synced);
     setManualOffline(false);
@@ -73,12 +86,14 @@ export function App() {
     syncObjects();
 
     const unsubStatus = nextProvider.onStatusChange(setStatus);
+    const unsubRole = nextProvider.onRoleChange(setRole);
     const unsubIdb = nextProvider.onIndexedDbSynced(setIdbSynced);
     const unsubPresence = nextProvider.onPresenceChange(setCollaborators);
     const unsubUndo = nextProvider.onUndoStateChange(setUndoState);
 
     return () => {
       unsubStatus();
+      unsubRole();
       unsubIdb();
       unsubPresence();
       unsubUndo();
@@ -86,7 +101,7 @@ export function App() {
       nextProvider.destroy();
       setProvider(null);
     };
-  }, [boardId]);
+  }, [boardId, authToken]);
 
   const handleSwitchBoard = (event: React.FormEvent) => {
     event.preventDefault();
@@ -98,6 +113,7 @@ export function App() {
     url.searchParams.set('board', parsed.data);
     window.history.replaceState({}, '', url);
     setBoardId(parsed.data);
+    setAuthToken(tokenInput.trim());
   };
 
   const handleToggleOffline = () => {
@@ -140,10 +156,21 @@ export function App() {
               placeholder="board-id"
               aria-label="Board ID"
             />
+            <input
+              type="password"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              placeholder="bearer token (optional)"
+              aria-label="Bearer token"
+              style={{ width: '140px' }}
+            />
             <button type="submit" className="btn-secondary">
               Open
             </button>
           </form>
+          <span className="pill pill-neutral" data-testid="board-role">
+            {canPerformBoardAction(role, 'edit') ? role : `${role} (read-only)`}
+          </span>
           <span className="meta-text">
             {objects.length} {objects.length === 1 ? 'object' : 'objects'}
           </span>

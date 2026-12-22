@@ -1,5 +1,10 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
-import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
+import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-pool-workers';
+
+const rootDir = path.dirname(fileURLToPath(import.meta.url));
+const migrations = await readD1Migrations(path.join(rootDir, 'apps/worker/migrations'));
 
 export default defineConfig({
   test: {
@@ -17,11 +22,17 @@ export default defineConfig({
             wrangler: {
               configPath: './apps/worker/wrangler.jsonc',
             },
+            miniflare: {
+              bindings: {
+                TEST_MIGRATIONS: migrations,
+                ENABLE_EVAL_API: 'true',
+              },
+            },
           }),
         ],
         test: {
           name: 'workers',
-          include: ['tests/worker.test.ts', 'tests/board-do.test.ts'],
+          include: ['tests/worker.test.ts', 'tests/board-do.test.ts', 'tests/auth-eval.test.ts'],
         },
       },
     ],

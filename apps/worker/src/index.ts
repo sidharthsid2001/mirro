@@ -1,12 +1,42 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
-import { BoardIdSchema, type HealthResponse } from '@mirro/shared';
+import {
+  AuthSessionInputSchema,
+  BoardIdSchema,
+  CreateBoardInputSchema,
+  CreateShareLinkInputSchema,
+  CreateWorkspaceInputSchema,
+  RedeemShareLinkInputSchema,
+  canPerformBoardAction,
+  type BoardAction,
+  type BoardRole,
+  type HealthResponse,
+} from '@mirro/shared';
+import { extractBearerToken, type AuthenticatedTokenContext } from './auth';
+import {
+  consumeWsTicket,
+  createBoardInWorkspace,
+  createEvaluationSession,
+  createShareLink,
+  createUserWithSessionToken,
+  createWorkspace,
+  getWorkspaceMemberRole,
+  issueWsTicket,
+  listBoardsInWorkspace,
+  listWorkspacesForUser,
+  redeemShareLink,
+  resolveAccessToken,
+  resolveBoardRole,
+  revokeShareLink,
+} from './db';
 import { MirroBoardDO } from './board-do';
 
 export interface Env {
   ENVIRONMENT?: string;
   ENABLE_EVAL_API?: string;
+  ALLOW_ANON_DEV_WS?: string;
   BOARD_DO: DurableObjectNamespace<MirroBoardDO>;
+  DB: D1Database;
 }
 
 export { MirroBoardDO };
@@ -32,8 +62,60 @@ function buildHealthPayload(env: Env): HealthResponse {
 }
 
 function isLocalAnonWsAllowed(env: Env): boolean {
+  if (env.ALLOW_ANON_DEV_WS === 'false') {
+    return false;
+  }
   const environment = env.ENVIRONMENT ?? 'development';
   return environment === 'development' || environment === 'test';
+}
+
+async function authenticateRequest(
+  c: Context<{ Bindings: Env }>,
+): Promise<AuthenticatedTokenContext | Response> {
+  const token = extractBearerToken(c.req.header('Authorization'));
+  if (!token) {
+    return c.json({ error: 'Unauthorized: missing or invalid bearer token' }, 401);
+  }
+  const auth = await resolveAccessToken(c.env.DB, token);
+  if (!auth) {
+    return c.json({ error: 'Unauthorized: invalid, expired, or revoked token' }, 401);
+  }
+  return auth;
+}
+
+async function authorizeBoardAction(
+  c: Context<{ Bindings: Env }>,
+  boardIdRaw: string,
+  action: BoardAction,
+): Promise<{ auth: AuthenticatedTokenContext; role: BoardRole; boardId: string } | Response> {
+  const parsedBoardId = BoardIdSchema.safeParse(boardIdRaw);
+  if (!parsedBoardId.success) {
+    return c.json({ error: 'Invalid board ID' }, 400);
+  }
+
+  const auth = await authenticateRequest(c);
+  if (auth instanceof Response) {
+    return auth;
+  }
+
+  const access = await resolveBoardRole(c.env.DB, auth, parsedBoardId.data);
+  if (access.status !== 200) {
+    return c.json(
+      { error: access.status === 404 ? 'Board not found' : 'Forbidden' },
+      access.status,
+    );
+  }
+
+  if (!canPerformBoardAction(access.role, action)) {
+    return c.json({ error: 'Forbidden: insufficient permissions' }, 403);
+  }
+
+  return { auth, role: access.role, boardId: parsedBoardId.data };
+}
+
+function getBoardStub(env: Env, boardId: string): DurableObjectStub<MirroBoardDO> {
+  const id = env.BOARD_DO.idFromName(boardId);
+  return env.BOARD_DO.get(id);
 }
 
 app.get('/health', (c) => {
@@ -44,11 +126,218 @@ app.get('/api/health', (c) => {
   return c.json(buildHealthPayload(c.env));
 });
 
-app.get('/api/boards/:boardId/ws', async (c) => {
-  if (!isLocalAnonWsAllowed(c.env)) {
-    return c.json({ error: 'Anonymous realtime route is disabled in this environment' }, 403);
-  }
+// --- Evaluation API Contract (Gated behind ENABLE_EVAL_API === "true") ---
 
+app.post('/api/eval/session', async (c) => {
+  if (c.env.ENABLE_EVAL_API !== 'true') {
+    return c.json({ error: 'Evaluation API is disabled' }, 403);
+  }
+  const session = await createEvaluationSession(c.env.DB);
+  return c.json(session, 200);
+});
+
+app.get('/api/boards/:boardId/objects', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'read');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const stub = getBoardStub(c.env, authorized.boardId);
+  return stub.fetch(
+    new Request('https://internal.do/internal/objects', {
+      method: 'GET',
+      headers: { 'x-mirro-internal': '1' },
+    }),
+  );
+});
+
+app.post('/api/boards/:boardId/objects', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'edit');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const rawBody = await c.req.text();
+  if (rawBody.length > 64_000) {
+    return c.json({ error: 'Payload too large' }, 413);
+  }
+  const stub = getBoardStub(c.env, authorized.boardId);
+  return stub.fetch(
+    new Request('https://internal.do/internal/objects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-mirro-internal': '1' },
+      body: rawBody,
+    }),
+  );
+});
+
+app.patch('/api/boards/:boardId/objects/:id', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'edit');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const objectId = c.req.param('id');
+  if (!objectId || objectId.length > 128) {
+    return c.json({ error: 'Invalid object ID' }, 400);
+  }
+  const rawBody = await c.req.text();
+  if (rawBody.length > 64_000) {
+    return c.json({ error: 'Payload too large' }, 413);
+  }
+  const stub = getBoardStub(c.env, authorized.boardId);
+  return stub.fetch(
+    new Request(`https://internal.do/internal/objects/${encodeURIComponent(objectId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'x-mirro-internal': '1' },
+      body: rawBody,
+    }),
+  );
+});
+
+// --- Auth, Workspaces, Boards & Share Links ---
+
+app.post('/api/auth/session', async (c) => {
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = AuthSessionInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid session request' }, 400);
+  }
+  const result = await createUserWithSessionToken(
+    c.env.DB,
+    parsed.data.displayName,
+    parsed.data.email,
+  );
+  return c.json({ user_id: result.userId, token: result.token }, 201);
+});
+
+app.get('/api/workspaces', async (c) => {
+  const auth = await authenticateRequest(c);
+  if (auth instanceof Response) {
+    return auth;
+  }
+  const workspaces = await listWorkspacesForUser(c.env.DB, auth.userId);
+  return c.json({ workspaces });
+});
+
+app.post('/api/workspaces', async (c) => {
+  const auth = await authenticateRequest(c);
+  if (auth instanceof Response) {
+    return auth;
+  }
+  if (auth.boardId !== null) {
+    return c.json({ error: 'Forbidden: board-scoped token cannot create workspaces' }, 403);
+  }
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = CreateWorkspaceInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid workspace payload' }, 400);
+  }
+  const workspace = await createWorkspace(c.env.DB, auth.userId, parsed.data.name);
+  return c.json({ workspace }, 201);
+});
+
+app.get('/api/workspaces/:workspaceId/boards', async (c) => {
+  const auth = await authenticateRequest(c);
+  if (auth instanceof Response) {
+    return auth;
+  }
+  const workspaceId = c.req.param('workspaceId');
+  const memberRole = await getWorkspaceMemberRole(c.env.DB, workspaceId, auth.userId);
+  if (!memberRole) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+  const boards = await listBoardsInWorkspace(c.env.DB, workspaceId);
+  return c.json({ boards });
+});
+
+app.post('/api/workspaces/:workspaceId/boards', async (c) => {
+  const auth = await authenticateRequest(c);
+  if (auth instanceof Response) {
+    return auth;
+  }
+  const workspaceId = c.req.param('workspaceId');
+  const memberRole = await getWorkspaceMemberRole(c.env.DB, workspaceId, auth.userId);
+  if (!memberRole || !canPerformBoardAction(memberRole, 'edit')) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = CreateBoardInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid board payload' }, 400);
+  }
+  const board = await createBoardInWorkspace(c.env.DB, workspaceId, auth.userId, parsed.data.title);
+  return c.json({ board }, 201);
+});
+
+app.post('/api/boards/:boardId/shares', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'manage');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = CreateShareLinkInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid share link payload' }, 400);
+  }
+  const share = await createShareLink(
+    c.env.DB,
+    authorized.boardId,
+    authorized.auth.userId,
+    parsed.data.role,
+    parsed.data.expiresInSeconds,
+  );
+  return c.json({ share }, 201);
+});
+
+app.delete('/api/boards/:boardId/shares/:shareId', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'manage');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const revoked = await revokeShareLink(c.env.DB, authorized.boardId, c.req.param('shareId'));
+  if (!revoked) {
+    return c.json({ error: 'Share link not found' }, 404);
+  }
+  return c.json({ ok: true });
+});
+
+app.post('/api/shares/redeem', async (c) => {
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = RedeemShareLinkInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid share token payload' }, 400);
+  }
+  const redeemed = await redeemShareLink(c.env.DB, parsed.data.token);
+  if (!redeemed) {
+    return c.json({ error: 'Unauthorized: invalid, expired, or revoked share link' }, 401);
+  }
+  return c.json({
+    board_id: redeemed.boardId,
+    role: redeemed.role,
+    token: redeemed.accessToken,
+  });
+});
+
+// --- WebSocket Ticket & Realtime Upgrade ---
+
+app.post('/api/boards/:boardId/ws-ticket', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'read');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const issued = await issueWsTicket(c.env.DB, {
+    boardId: authorized.boardId,
+    userId: authorized.auth.userId,
+    displayName: authorized.auth.displayName,
+    role: authorized.role,
+  });
+  return c.json({
+    ticket: issued.ticket,
+    role: authorized.role,
+    displayName: authorized.auth.displayName,
+    expiresAt: issued.expiresAt,
+  });
+});
+
+app.get('/api/boards/:boardId/ws', async (c) => {
   const parsedBoardId = BoardIdSchema.safeParse(c.req.param('boardId'));
   if (!parsedBoardId.success) {
     return c.json({ error: 'Invalid board ID' }, 400);
@@ -58,9 +347,27 @@ app.get('/api/boards/:boardId/ws', async (c) => {
     return c.json({ error: 'Expected WebSocket upgrade' }, 426);
   }
 
-  const id = c.env.BOARD_DO.idFromName(parsedBoardId.data);
-  const stub = c.env.BOARD_DO.get(id);
-  return stub.fetch(c.req.raw);
+  const rawTicket = c.req.query('ticket');
+  let role: BoardRole = 'editor';
+  let userId = 'local-dev';
+
+  if (rawTicket) {
+    const consumed = await consumeWsTicket(c.env.DB, rawTicket, parsedBoardId.data);
+    if (!consumed) {
+      return c.json({ error: 'Unauthorized: invalid, expired, or used WebSocket ticket' }, 401);
+    }
+    role = consumed.role;
+    userId = consumed.userId;
+  } else if (!isLocalAnonWsAllowed(c.env)) {
+    return c.json({ error: 'Unauthorized: WebSocket ticket required' }, 401);
+  }
+
+  const stub = getBoardStub(c.env, parsedBoardId.data);
+  const headers = new Headers(c.req.raw.headers);
+  headers.set('x-mirro-role', role);
+  headers.set('x-mirro-user-id', userId);
+
+  return stub.fetch(new Request(c.req.raw, { headers }));
 });
 
 app.notFound((c) => {

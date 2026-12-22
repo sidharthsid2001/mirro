@@ -8,6 +8,7 @@ import {
   PresenceUserSchema,
   WS_MESSAGE_AWARENESS,
   WS_MESSAGE_SYNC,
+  type BoardRole,
   type Point,
   type PresenceUser,
 } from '@mirro/shared';
@@ -33,9 +34,10 @@ export interface UndoState {
 
 const REMOTE_WS_ORIGIN = 'remote-ws';
 
-function buildWsUrl(boardId: string): string {
+function buildWsUrl(boardId: string, ticket?: string): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/api/boards/${encodeURIComponent(boardId)}/ws`;
+  const base = `${protocol}//${window.location.host}/api/boards/${encodeURIComponent(boardId)}/ws`;
+  return ticket ? `${base}?ticket=${encodeURIComponent(ticket)}` : base;
 }
 
 /**
@@ -51,6 +53,8 @@ export class MirroBoardProvider {
 
   private ws: WebSocket | null = null;
   private status: ConnectionStatus = 'connecting';
+  private role: BoardRole = 'editor';
+  private readonly authToken: string | null;
   private manualOffline = false;
   private destroyed = false;
   private reconnectTimer: number | null = null;
@@ -60,12 +64,14 @@ export class MirroBoardProvider {
   private pendingCursor: Point | null | undefined = undefined;
 
   private readonly statusListeners = new Set<(status: ConnectionStatus) => void>();
+  private readonly roleListeners = new Set<(role: BoardRole) => void>();
   private readonly syncedListeners = new Set<(synced: boolean) => void>();
   private readonly presenceListeners = new Set<(collaborators: CollaboratorPresence[]) => void>();
   private readonly undoListeners = new Set<(state: UndoState) => void>();
 
-  constructor(boardId: string, localUser: PresenceUser) {
+  constructor(boardId: string, localUser: PresenceUser, authToken?: string | null) {
     this.boardId = boardId;
+    this.authToken = authToken?.trim() || null;
     this.localUser = { ...localUser, cursor: null, selectedIds: [] };
     this.doc = new Y.Doc();
     this.awareness = new awarenessProtocol.Awareness(this.doc);
@@ -114,6 +120,12 @@ export class MirroBoardProvider {
     this.statusListeners.add(listener);
     listener(this.status);
     return () => this.statusListeners.delete(listener);
+  }
+
+  onRoleChange(listener: (role: BoardRole) => void): () => void {
+    this.roleListeners.add(listener);
+    listener(this.role);
+    return () => this.roleListeners.delete(listener);
   }
 
   onIndexedDbSynced(listener: (synced: boolean) => void): () => void {
@@ -239,7 +251,49 @@ export class MirroBoardProvider {
     }
 
     this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
-    const ws = new WebSocket(buildWsUrl(this.boardId));
+
+    if (this.authToken) {
+      void this.connectWithTicket();
+      return;
+    }
+
+    this.openWebSocket(buildWsUrl(this.boardId));
+  }
+
+  private async connectWithTicket(): Promise<void> {
+    if (!this.authToken || this.destroyed || this.manualOffline || !navigator.onLine) {
+      return;
+    }
+    try {
+      const response = await fetch(`/api/boards/${encodeURIComponent(this.boardId)}/ws-ticket`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.authToken}` },
+      });
+      if (!response.ok) {
+        this.setStatus('offline');
+        return;
+      }
+      const data = (await response.json()) as { ticket: string; role: BoardRole };
+      if (this.destroyed || this.manualOffline) {
+        return;
+      }
+      this.role = data.role;
+      for (const listener of this.roleListeners) {
+        listener(this.role);
+      }
+      this.openWebSocket(buildWsUrl(this.boardId, data.ticket));
+    } catch {
+      if (!this.destroyed && !this.manualOffline) {
+        this.scheduleReconnect();
+      }
+    }
+  }
+
+  private openWebSocket(wsUrl: string): void {
+    if (this.destroyed || this.manualOffline || !navigator.onLine) {
+      return;
+    }
+    const ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
 

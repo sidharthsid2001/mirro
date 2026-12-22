@@ -4,15 +4,31 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
-import { WS_MESSAGE_AWARENESS, WS_MESSAGE_SYNC } from '@mirro/shared';
+import {
+  BoardRoleSchema,
+  CreateBoardObjectInputSchema,
+  UpdateBoardObjectInputSchema,
+  WS_MESSAGE_AWARENESS,
+  WS_MESSAGE_SYNC,
+  canPerformBoardAction,
+  createCanvasObject,
+  readCanvasObject,
+  readCanvasObjects,
+  getObjectsMap,
+  updateCanvasObject,
+  type BoardRole,
+} from '@mirro/shared';
 import type { Env } from './index';
 
 const CURRENT_SCHEMA_VERSION = 1;
 const RESTORE_ORIGIN = 'sqlite-restore';
+const API_MUTATION_ORIGIN = 'api-mutation';
 
 interface SocketAttachment {
   sessionId: string;
   awarenessClientId: number | null;
+  userId: string;
+  role: BoardRole;
 }
 
 interface StoredUpdateRow extends Record<string, SqlStorageValue> {
@@ -57,9 +73,8 @@ function readAwarenessClientIds(update: Uint8Array): number[] {
 }
 
 /**
- * Durable Object coordinating real-time Yjs synchronization and SQLite persistence
- * for a single board. Uses Cloudflare's WebSocket Hibernation API so idle boards
- * can be evicted from memory and reconstructed deterministically on wake-up.
+ * Durable Object coordinating real-time Yjs synchronization, SQLite persistence,
+ * and server-enforced write permissions for a single board.
  */
 export class MirroBoardDO extends DurableObject<Env> {
   private doc: Y.Doc | null = null;
@@ -84,10 +99,6 @@ export class MirroBoardDO extends DurableObject<Env> {
     this.schemaReady = true;
   }
 
-  /**
-   * Lazily reconstructs the in-memory Y.Doc from durable SQLite update records.
-   * Corrupted or unsupported records are logged and skipped safely.
-   */
   protected getDoc(): Y.Doc {
     if (this.doc) {
       return this.doc;
@@ -131,9 +142,6 @@ export class MirroBoardDO extends DurableObject<Env> {
     return doc;
   }
 
-  /**
-   * Persists every new Yjs update to SQLite before broadcasting to peer sockets.
-   */
   protected handleDocUpdate(update: Uint8Array, origin: unknown): void {
     if (origin === RESTORE_ORIGIN) {
       return;
@@ -164,9 +172,6 @@ export class MirroBoardDO extends DurableObject<Env> {
     }
   }
 
-  /**
-   * Returns current update log count for diagnostics and automated recovery tests.
-   */
   getPersistenceStats(): { updateCount: number } {
     this.ensureSchema();
     const row = this.ctx.storage.sql
@@ -175,10 +180,69 @@ export class MirroBoardDO extends DurableObject<Env> {
     return { updateCount: Number(row.count) };
   }
 
+  private async handleInternalRequest(request: Request): Promise<Response> {
+    if (request.headers.get('x-mirro-internal') !== '1') {
+      return Response.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    const url = new URL(request.url);
+    const doc = this.getDoc();
+
+    if (request.method === 'GET' && url.pathname === '/internal/objects') {
+      return Response.json({ objects: readCanvasObjects(doc) });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/internal/objects') {
+      const body: unknown = await request.json().catch(() => null);
+      const parsed = CreateBoardObjectInputSchema.safeParse(body);
+      if (!parsed.success) {
+        return Response.json(
+          { error: 'Invalid object payload', details: parsed.error.flatten() },
+          { status: 400 },
+        );
+      }
+      const created = createCanvasObject(doc, parsed.data, API_MUTATION_ORIGIN);
+      return Response.json({ id: created.id }, { status: 201 });
+    }
+
+    if (request.method === 'PATCH' && url.pathname.startsWith('/internal/objects/')) {
+      const objectId = decodeURIComponent(url.pathname.slice('/internal/objects/'.length));
+      if (!objectId) {
+        return Response.json({ error: 'Missing object ID' }, { status: 400 });
+      }
+      const body: unknown = await request.json().catch(() => null);
+      const parsed = UpdateBoardObjectInputSchema.safeParse(body);
+      if (!parsed.success) {
+        return Response.json(
+          { error: 'Invalid object update payload', details: parsed.error.flatten() },
+          { status: 400 },
+        );
+      }
+      const updated = updateCanvasObject(doc, objectId, parsed.data, API_MUTATION_ORIGIN);
+      if (!updated) {
+        return Response.json({ error: 'Object not found' }, { status: 404 });
+      }
+      const objMap = getObjectsMap(doc).get(objectId);
+      const object = objMap ? readCanvasObject(objMap) : null;
+      return Response.json({ object });
+    }
+
+    return Response.json({ error: 'Not found' }, { status: 404 });
+  }
+
   override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/internal/')) {
+      return this.handleInternalRequest(request);
+    }
+
     if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('Expected Upgrade: websocket', { status: 426 });
     }
+
+    const parsedRole = BoardRoleSchema.safeParse(request.headers.get('x-mirro-role') ?? 'viewer');
+    const role: BoardRole = parsedRole.success ? parsedRole.data : 'viewer';
+    const userId = request.headers.get('x-mirro-user-id') ?? 'anonymous';
 
     const doc = this.getDoc();
     const pair = new WebSocketPair();
@@ -188,6 +252,8 @@ export class MirroBoardDO extends DurableObject<Env> {
     const attachment: SocketAttachment = {
       sessionId: crypto.randomUUID(),
       awarenessClientId: null,
+      userId,
+      role,
     };
 
     this.ctx.acceptWebSocket(server);
@@ -211,12 +277,33 @@ export class MirroBoardDO extends DurableObject<Env> {
       return;
     }
 
+    const attachment = (ws.deserializeAttachment() as SocketAttachment | null) ?? {
+      sessionId: crypto.randomUUID(),
+      awarenessClientId: null,
+      userId: 'anonymous',
+      role: 'viewer' as BoardRole,
+    };
+
     const doc = this.getDoc();
     try {
       const decoder = decoding.createDecoder(data);
       const messageType = decoding.readVarUint(decoder);
 
       if (messageType === WS_MESSAGE_SYNC) {
+        // Peek at the sync sub-message type before applying to doc so read-only roles cannot mutate state.
+        const peekDecoder = decoding.createDecoder(data);
+        decoding.readVarUint(peekDecoder); // messageType
+        const syncSubType = decoding.readVarUint(peekDecoder);
+
+        const isWriteSync =
+          syncSubType === syncProtocol.messageYjsSyncStep2 ||
+          syncSubType === syncProtocol.messageYjsUpdate;
+
+        if (isWriteSync && !canPerformBoardAction(attachment.role, 'edit')) {
+          ws.send(JSON.stringify({ error: 'Forbidden: read-only role cannot mutate board' }));
+          return;
+        }
+
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, WS_MESSAGE_SYNC);
         syncProtocol.readSyncMessage(decoder, encoder, doc, ws);
@@ -230,15 +317,9 @@ export class MirroBoardDO extends DurableObject<Env> {
         const awarenessUpdate = decoding.readVarUint8Array(decoder);
         const clientIds = readAwarenessClientIds(awarenessUpdate);
         const firstClientId = clientIds[0];
-        if (firstClientId !== undefined) {
-          const attachment = (ws.deserializeAttachment() as SocketAttachment | null) ?? {
-            sessionId: crypto.randomUUID(),
-            awarenessClientId: null,
-          };
-          if (attachment.awarenessClientId !== firstClientId) {
-            attachment.awarenessClientId = firstClientId;
-            ws.serializeAttachment(attachment);
-          }
+        if (firstClientId !== undefined && attachment.awarenessClientId !== firstClientId) {
+          attachment.awarenessClientId = firstClientId;
+          ws.serializeAttachment(attachment);
         }
 
         for (const client of this.ctx.getWebSockets()) {

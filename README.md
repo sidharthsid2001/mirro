@@ -21,17 +21,17 @@ The initial architecture is planned around a TypeScript web client, Cloudflare W
 
 ## Feature status
 
-| Area                                     | Status                                                                              |
-| ---------------------------------------- | ----------------------------------------------------------------------------------- |
-| Public repository                        | Complete                                                                            |
-| Initial project documentation            | In progress                                                                         |
-| Authentication and workspace permissions | Planned                                                                             |
-| Canvas interactions                      | Phase 2 Complete (Infinite pan/zoom, 6 object types, transforms, undo/redo)         |
-| CRDT realtime synchronization            | Phase 1 POC Complete (Extended with granular `objects` map, `Y.Text`, live cursors) |
-| Offline support and persistence          | Phase 1 POC Complete (IndexedDB + DO SQLite update log)                             |
-| Comments and mentions                    | Planned                                                                             |
-| AI facilitator                           | Planned                                                                             |
-| Deployment and evaluation endpoints      | Planned                                                                             |
+| Area                                     | Status                                                                                 |
+| ---------------------------------------- | -------------------------------------------------------------------------------------- |
+| Public repository                        | Complete                                                                               |
+| Initial project documentation            | In progress                                                                            |
+| Authentication and workspace permissions | Phase 3 Complete (D1 schema, bearer token hashes, workspaces, share links, WS tickets) |
+| Canvas interactions                      | Phase 2 Complete (Infinite pan/zoom, 6 object types, transforms, undo/redo)            |
+| CRDT realtime synchronization            | Phase 1 POC Complete (Extended with granular `objects` map, `Y.Text`, live cursors)    |
+| Offline support and persistence          | Phase 1 POC Complete (IndexedDB + DO SQLite update log)                                |
+| Comments and mentions                    | Planned                                                                                |
+| AI facilitator                           | Planned                                                                                |
+| Deployment and evaluation endpoints      | Evaluation API Complete locally (`ENABLE_EVAL_API` gated); remote deployment planned   |
 
 ## Local setup
 
@@ -44,6 +44,15 @@ The initial architecture is planned around a TypeScript web client, Cloudflare W
 
 ```powershell
 npm.cmd install
+```
+
+### Apply local D1 migrations
+
+Before running the Worker locally with authentication/evaluation APIs, apply the D1 schema locally:
+
+```powershell
+cd C:\Projects\mirro\apps\worker
+npx.cmd wrangler d1 migrations apply mirro-db --local
 ```
 
 Run the Cloudflare Worker API locally (`http://127.0.0.1:8787`):

@@ -1,6 +1,6 @@
 # Mirro Architecture
 
-> **Status:** Phase 2 core infinite whiteboard implemented (`react-konva` + `konva`, 6 collaborative object types, granular `Y.Map` + `Y.Text` CRDT model, Phase 1 migration, live cursors, per-user `Y.UndoManager`). Authentication, snapshots/history, comments, evaluation API, and AI facilitator remain planned.
+> **Status:** Phase 3 API, authentication, D1 relational metadata, permission matrix, evaluation API, and WebSocket ticket authorization are implemented. Snapshot compaction/history, comments, AI facilitator, and remote Cloudflare deployment remain planned.
 
 ## 1. Goals and constraints
 
