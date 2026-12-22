@@ -236,4 +236,35 @@ describe('Phase 2 object model, migration, CRDT, and viewport', () => {
       `[Benchmark] 2,000-object Y.Doc apply + parse + bounds: ${elapsedMs.toFixed(2)}ms`,
     );
   });
+
+  it('persists and syncs edited text/title across all editable object types', () => {
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+
+    const rect = createCanvasObject(docA, { type: 'rect' });
+    const sticky = createCanvasObject(docA, { type: 'sticky' });
+    const ellipse = createCanvasObject(docA, { type: 'ellipse' });
+    const textObj = createCanvasObject(docA, { type: 'text' });
+    const frame = createCanvasObject(docA, { type: 'frame' });
+
+    expect(textObj.text).toBe('Double-click to edit');
+
+    updateCanvasObject(docA, rect.id, { text: 'Mirro collaborative whiteboard' });
+    updateCanvasObject(docA, sticky.id, { text: 'Sticky updated' });
+    updateCanvasObject(docA, ellipse.id, { text: 'Ellipse updated' });
+    updateCanvasObject(docA, textObj.id, { text: 'Standalone updated' });
+    updateCanvasObject(docA, frame.id, { title: 'Updated Frame' });
+
+    syncDocs(docA, docB);
+
+    const objsA = readCanvasObjects(docA);
+    const objsB = readCanvasObjects(docB);
+    expect(objsA.find((o) => o.id === rect.id)?.text).toBe('Mirro collaborative whiteboard');
+    expect(objsB.find((o) => o.id === rect.id)?.text).toBe('Mirro collaborative whiteboard');
+    expect(objsB.find((o) => o.id === sticky.id)?.text).toBe('Sticky updated');
+    expect(objsB.find((o) => o.id === ellipse.id)?.text).toBe('Ellipse updated');
+    expect(objsB.find((o) => o.id === textObj.id)?.text).toBe('Standalone updated');
+    const syncedFrame = objsB.find((o) => o.id === frame.id);
+    expect(syncedFrame?.type === 'frame' ? syncedFrame.title : '').toBe('Updated Frame');
+  });
 });

@@ -1,4 +1,3 @@
-import { Layer } from 'react-konva';
 import type Konva from 'konva';
 import type { CanvasObject } from '@mirro/shared';
 import { StickyNoteObject } from './StickyNoteObject';
@@ -33,7 +32,7 @@ export function CanvasObjectLayer({
   const selectedSet = new Set(selectedIds);
 
   return (
-    <Layer ref={layerRef}>
+    <>
       {objects.map((obj) => {
         const isSelected = selectedSet.has(obj.id);
         switch (obj.type) {
@@ -114,6 +113,6 @@ export function CanvasObjectLayer({
         }
       })}
       <SelectionTransformer selectedIds={selectedIds} layerRef={layerRef} />
-    </Layer>
+    </>
   );
 }

@@ -235,14 +235,12 @@ export function CanvasViewport({
         return;
       }
 
-      const clickedStage = e.target === stage;
-      if (!clickedStage) {
-        return;
-      }
-
       setEditingId(null);
 
       if (activeTool === 'select') {
+        if (e.target !== stage) {
+          return;
+        }
         if (e.evt.shiftKey) {
           setMarquee({ start: worldPt, end: worldPt });
         } else {

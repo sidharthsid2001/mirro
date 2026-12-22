@@ -64,20 +64,13 @@ export function App() {
     setIdbSynced(nextProvider.indexeddb.synced);
     setManualOffline(false);
 
-    let rafId: number | null = null;
     const syncObjects = () => {
-      if (rafId !== null) {
-        return;
-      }
-      rafId = window.requestAnimationFrame(() => {
-        rafId = null;
-        setObjects(readCanvasObjects(nextProvider.doc));
-      });
+      setObjects(readCanvasObjects(nextProvider.doc));
     };
 
     const objectsMap = getObjectsMap(nextProvider.doc);
     objectsMap.observeDeep(syncObjects);
-    setObjects(readCanvasObjects(nextProvider.doc));
+    syncObjects();
 
     const unsubStatus = nextProvider.onStatusChange(setStatus);
     const unsubIdb = nextProvider.onIndexedDbSynced(setIdbSynced);
@@ -85,9 +78,6 @@ export function App() {
     const unsubUndo = nextProvider.onUndoStateChange(setUndoState);
 
     return () => {
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-      }
       unsubStatus();
       unsubIdb();
       unsubPresence();

@@ -193,7 +193,8 @@ export function createCanvasObject(
     objMap.set('rotation', 0);
     objMap.set('zIndex', options.type === 'frame' ? -10 : count + 1);
     objMap.set('updatedAt', now);
-    objMap.set('text', new Y.Text(options.text ?? ''));
+    const initialText = options.text ?? (options.type === 'text' ? 'Double-click to edit' : '');
+    objMap.set('text', new Y.Text(initialText));
 
     switch (options.type) {
       case 'sticky': {
@@ -235,9 +236,6 @@ export function createCanvasObject(
         objMap.set('h', Math.max(32, options.h ?? 52));
         objMap.set('color', options.color ?? '#0f172a');
         objMap.set('fontSize', options.fontSize ?? 20);
-        if (!options.text) {
-          setYTextValue(objMap.get('text') as Y.Text, 'Double-click to edit');
-        }
         break;
       }
       case 'connector': {
