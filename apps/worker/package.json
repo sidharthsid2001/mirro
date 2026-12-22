@@ -1,0 +1,19 @@
+{
+  "name": "@mirro/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@mirro/shared": "0.1.0",
+    "hono": "5.0.4"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20250408.0",
+    "wrangler": "4.176.2"
+  }
+}

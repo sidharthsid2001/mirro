@@ -21,25 +21,56 @@ The initial architecture is planned around a TypeScript web client, Cloudflare W
 
 ## Feature status
 
-| Area | Status |
-|---|---|
-| Public repository | Complete |
-| Initial project documentation | In progress |
-| Authentication and workspace permissions | Planned |
-| Canvas interactions | Planned |
-| CRDT realtime synchronization | Planned |
-| Offline support and persistence | Planned |
-| Comments and mentions | Planned |
-| AI facilitator | Planned |
-| Deployment and evaluation endpoints | Planned |
+| Area                                     | Status      |
+| ---------------------------------------- | ----------- |
+| Public repository                        | Complete    |
+| Initial project documentation            | In progress |
+| Authentication and workspace permissions | Planned     |
+| Canvas interactions                      | Planned     |
+| CRDT realtime synchronization            | Planned     |
+| Offline support and persistence          | Planned     |
+| Comments and mentions                    | Planned     |
+| AI facilitator                           | Planned     |
+| Deployment and evaluation endpoints      | Planned     |
 
 ## Local setup
 
-Implementation instructions will be added after the application scaffold and package scripts are committed.
+### Prerequisites
+
+- Node.js `v26.15.1` (or `>=22.19.0`)
+- npm (`npm.cmd` in Windows PowerShell if `ExecutionPolicy` is `Restricted`)
+
+### Install and run
+
+```powershell
+npm.cmd install
+```
+
+Run the Cloudflare Worker API locally (`http://127.0.0.1:8787`):
+
+```powershell
+npm.cmd run dev:worker
+```
+
+Run the React + Vite frontend (`http://localhost:5173/`):
+
+```powershell
+npm.cmd run dev:web
+```
+
+### Verification scripts
+
+```powershell
+npm.cmd run typecheck
+npm.cmd run lint
+npm.cmd run format:check
+npm.cmd test
+npm.cmd run build
+```
 
 ## Environment variables
 
-A safe `.env.example` will be added alongside the first implementation that requires configuration. Never commit real API keys, tokens, or secrets.
+See [.env.example](./.env.example) for placeholder variable names (`ENVIRONMENT`, `ENABLE_EVAL_API`, `VITE_API_BASE_URL`, `AI_PROVIDER`, `AI_API_KEY`). Never commit real API keys, tokens, or secrets. Local Worker secrets belong in `apps/worker/.dev.vars` (gitignored).
 
 ## Test accounts
 
