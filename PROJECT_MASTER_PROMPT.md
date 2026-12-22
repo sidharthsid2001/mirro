@@ -18,6 +18,9 @@ This file is the canonical project context. Read it before planning or changing 
 - Submission deadline: **27 December 2026, 11:59 PM IST**.
 - Live deployment must remain accessible until **31 January 2027**.
 - Work is being developed on Windows. Prefer commands that work in PowerShell unless a shell is explicitly identified.
+- **Verified setup as of 22 December 2026:** Cloudflare account has been created; GitHub repository exists and is public; initial `README.md`, `ARCHITECTURE.md`, `PROJECT_MASTER_PROMPT.md`, and `AGENTS.md` documentation has been committed to `main`.
+- **Not yet verified as created/deployed:** application scaffold, Cloudflare Worker, Durable Object, D1 database, realtime endpoint, AI integration, and live deployment. Treat these as not implemented until the repository or dashboard proves otherwise.
+- The owner has approximately 3 years of software development experience, including React, Angular, Flutter, REST APIs, WordPress, Laravel/Yii2, SQL databases, and related tooling. The owner has used Antigravity and Codex. Explain distributed systems, CRDTs, Cloudflare-specific behavior, and new TypeScript details as they are introduced; do not assume they are already understood.
 - Budget goal: **zero-cost/free-tier deployment**. Never purchase a domain, enable paid services, upgrade a plan, or incur usage charges without explicit owner approval.
 
 The repository currently has initial documentation. Before assuming the application exists, inspect the branch, file tree, package manifests, git status, recent commits, and existing implementation. Do not overwrite working code or documentation.
