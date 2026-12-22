@@ -142,7 +142,17 @@ describe('Phase 2 object model, migration, CRDT, and viewport', () => {
     const updatedConn = readCanvasObjects(doc).find((o) => o.id === conn.id);
     expect(updatedConn?.type).toBe('connector');
     if (updatedConn?.type === 'connector') {
-      expect(updatedConn.endPoint).toEqual({ x: 550, y: 250 });
+      // Edge-clipped to box2's perimeter (x: 500..600, y: 200..300) rather than center (550, 250).
+      expect(updatedConn.endPoint.x).toBeGreaterThanOrEqual(500);
+      expect(updatedConn.endPoint.x).toBeLessThanOrEqual(600);
+      expect(updatedConn.endPoint.y).toBeGreaterThanOrEqual(200);
+      expect(updatedConn.endPoint.y).toBeLessThanOrEqual(300);
+      expect(
+        updatedConn.endPoint.x === 500 ||
+          updatedConn.endPoint.x === 600 ||
+          updatedConn.endPoint.y === 200 ||
+          updatedConn.endPoint.y === 300,
+      ).toBe(true);
     }
 
     deleteCanvasObjects(doc, [box2.id]);

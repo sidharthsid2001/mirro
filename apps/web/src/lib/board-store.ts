@@ -140,6 +140,35 @@ export function computeObjectCenter(obj: Pick<CanvasObject, 'x' | 'y' | 'w' | 'h
   };
 }
 
+/**
+ * Computes the perimeter intersection point on `obj` along the ray from its center
+ * toward `towards`, so attached connectors terminate cleanly at shape edges.
+ */
+export function clipPointToObjectEdge(
+  towards: Point,
+  obj: Pick<CanvasObject, 'type' | 'x' | 'y' | 'w' | 'h'>,
+): Point {
+  const cx = obj.x + obj.w / 2;
+  const cy = obj.y + obj.h / 2;
+  const dx = towards.x - cx;
+  const dy = towards.y - cy;
+  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
+    return { x: cx, y: cy };
+  }
+  const rx = Math.max(1, obj.w / 2);
+  const ry = Math.max(1, obj.h / 2);
+
+  if (obj.type === 'ellipse') {
+    const scale = 1 / Math.hypot(dx / rx, dy / ry);
+    return { x: Math.round(cx + dx * scale), y: Math.round(cy + dy * scale) };
+  }
+
+  const tx = Math.abs(dx) > 0.001 ? rx / Math.abs(dx) : Infinity;
+  const ty = Math.abs(dy) > 0.001 ? ry / Math.abs(dy) : Infinity;
+  const t = Math.min(tx, ty);
+  return { x: Math.round(cx + dx * t), y: Math.round(cy + dy * t) };
+}
+
 function connectorBoundingBox(
   start: Point,
   end: Point,
@@ -359,7 +388,7 @@ export function updateCanvasObject(
     ) {
       const updatedTarget = readCanvasObject(objMap);
       if (updatedTarget) {
-        const center = computeObjectCenter(updatedTarget);
+        const targetCenter = computeObjectCenter(updatedTarget);
         for (const candidate of objectsMap.values()) {
           if (!(candidate instanceof Y.Map) || candidate.get('type') !== 'connector') {
             continue;
@@ -369,19 +398,27 @@ export function updateCanvasObject(
           if (startId !== id && endId !== id) {
             continue;
           }
-          const startPt =
-            startId === id
-              ? center
-              : ((candidate.get('startPoint') as Point | undefined) ?? { x: 0, y: 0 });
-          const endPt =
-            endId === id
-              ? center
-              : ((candidate.get('endPoint') as Point | undefined) ?? { x: 0, y: 0 });
+          const rawStart = (candidate.get('startPoint') as Point | undefined) ?? { x: 0, y: 0 };
+          const rawEnd = (candidate.get('endPoint') as Point | undefined) ?? { x: 0, y: 0 };
+          const startMap = typeof startId === 'string' ? objectsMap.get(startId) : undefined;
+          const endMap = typeof endId === 'string' ? objectsMap.get(endId) : undefined;
+          const startObj = startMap instanceof Y.Map ? readCanvasObject(startMap) : null;
+          const endObj = endMap instanceof Y.Map ? readCanvasObject(endMap) : null;
+
+          const startAnchorRef = endObj ? computeObjectCenter(endObj) : rawEnd;
+          const endAnchorRef = startObj ? computeObjectCenter(startObj) : rawStart;
+
+          const startPt = startObj
+            ? clipPointToObjectEdge(startId === id ? startAnchorRef : targetCenter, startObj)
+            : rawStart;
+          const endPt = endObj
+            ? clipPointToObjectEdge(endId === id ? endAnchorRef : targetCenter, endObj)
+            : rawEnd;
           const box = connectorBoundingBox(startPt, endPt);
-          if (startId === id) {
+          if (startObj) {
             candidate.set('startPoint', startPt);
           }
-          if (endId === id) {
+          if (endObj) {
             candidate.set('endPoint', endPt);
           }
           candidate.set('x', box.x);

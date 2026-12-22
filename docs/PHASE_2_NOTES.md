@@ -21,4 +21,9 @@
 ## Known Limitations
 
 - Authentication, permissions enforcement, Evaluation API routes, comments, snapshot compaction, and AI facilitator are not yet implemented (Phases 3–6).
-- Automated Chrome DevTools browser verification was not run because Chrome remote debugging (`DevToolsActivePort`) is not enabled in this environment.
+- Attached connectors (`startObjectId` or `endObjectId` set) follow their anchored shapes automatically and are intentionally not independently draggable; standalone connectors drag both endpoints together.
+
+## Remediation 1 Updates
+
+- **Sticky/Text Autofocus:** Creation auto-edit is deferred from `mouseDown` to `mouseUp` (`pendingEditIdRef`) with explicit `textarea.focus()` on mount so pointer release on `<canvas>` never steals focus (`stickyAutoFocus: true`, `textAutoFocus: true`).
+- **Connector Layering, Routing & Drag:** Connectors render behind foreground shapes (`frames` -> `connectors` -> `shapes`), attach at shape perimeters (`clipPointToObjectEdge`) so lines do not cross centered shape labels and shapes remain selectable at their centers, and standalone connectors drag both endpoints together.

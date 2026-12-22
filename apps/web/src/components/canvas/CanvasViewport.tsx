@@ -3,6 +3,7 @@ import type Konva from 'konva';
 import type { CanvasObject, Point } from '@mirro/shared';
 import type { CollaboratorPresence, MirroBoardProvider, UndoState } from '../../lib/board-provider';
 import {
+  clipPointToObjectEdge,
   computeBoardBounds,
   computeObjectCenter,
   createCanvasObject,
@@ -76,6 +77,8 @@ export function CanvasViewport({
 
   const panStateRef = useRef<{ startScreen: Point; origViewport: ViewportState } | null>(null);
   const connectorStartIdRef = useRef<string | null>(null);
+  const pendingEditIdRef = useRef<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Responsive canvas sizing
   useEffect(() => {
@@ -261,7 +264,8 @@ export function CanvasViewport({
       setSelectedIds([created.id]);
       setActiveTool('select');
       if (created.type === 'sticky' || created.type === 'text') {
-        setEditingId(created.id);
+        // Defer opening the textarea until mouseUp so canvas pointer-release cannot steal focus.
+        pendingEditIdRef.current = created.id;
       }
     },
     [activeTool, isPanMode, objects, provider, viewport],
@@ -300,6 +304,12 @@ export function CanvasViewport({
   const handleMouseUp = useCallback(() => {
     panStateRef.current = null;
 
+    if (pendingEditIdRef.current) {
+      const idToEdit = pendingEditIdRef.current;
+      pendingEditIdRef.current = null;
+      setEditingId(idToEdit);
+    }
+
     if (marquee) {
       const minX = Math.min(marquee.start.x, marquee.end.x);
       const maxX = Math.max(marquee.start.x, marquee.end.x);
@@ -316,16 +326,25 @@ export function CanvasViewport({
     }
 
     if (connectorDraft) {
+      const startObj = connectorStartIdRef.current
+        ? (objects.find((o) => o.id === connectorStartIdRef.current) ?? null)
+        : null;
       const endObj = findObjectAtPoint(objects, connectorDraft.end);
-      const endPt = endObj ? computeObjectCenter(endObj) : connectorDraft.end;
-      const dist = Math.hypot(endPt.x - connectorDraft.start.x, endPt.y - connectorDraft.start.y);
+      const endAnchorRef = endObj ? computeObjectCenter(endObj) : connectorDraft.end;
+      const startAnchorRef = startObj ? computeObjectCenter(startObj) : connectorDraft.start;
+
+      const startPt = startObj
+        ? clipPointToObjectEdge(endAnchorRef, startObj)
+        : connectorDraft.start;
+      const endPt = endObj ? clipPointToObjectEdge(startAnchorRef, endObj) : connectorDraft.end;
+      const dist = Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y);
       if (dist > 12) {
         provider.stopCapturing();
         const created = createCanvasObject(provider.doc, {
           type: 'connector',
-          startPoint: connectorDraft.start,
+          startPoint: startPt,
           endPoint: endPt,
-          startObjectId: connectorStartIdRef.current,
+          startObjectId: startObj?.id ?? null,
           endObjectId: endObj?.id ?? null,
         });
         provider.stopCapturing();
@@ -365,6 +384,22 @@ export function CanvasViewport({
       provider.stopCapturing();
     },
     [provider],
+  );
+
+  const handleDragConnectorEnd = useCallback(
+    (id: string, dx: number, dy: number) => {
+      const target = objects.find((o) => o.id === id);
+      if (!target || target.type !== 'connector') {
+        return;
+      }
+      provider.stopCapturing();
+      updateCanvasObject(provider.doc, id, {
+        startPoint: { x: target.startPoint.x + dx, y: target.startPoint.y + dy },
+        endPoint: { x: target.endPoint.x + dx, y: target.endPoint.y + dy },
+      });
+      provider.stopCapturing();
+    },
+    [objects, provider],
   );
 
   const handleTransformObjectEnd = useCallback(
@@ -407,6 +442,19 @@ export function CanvasViewport({
     () => (editingId ? (objects.find((o) => o.id === editingId) ?? null) : null),
     [objects, editingId],
   );
+
+  useEffect(() => {
+    if (!editingId) {
+      return;
+    }
+    const el = textareaRef.current;
+    if (el) {
+      el.focus({ preventScroll: true });
+      if (el.value === 'Double-click to edit') {
+        el.select();
+      }
+    }
+  }, [editingId]);
 
   const gridStep = 24 * viewport.zoom;
   const gridStyle = {
@@ -461,6 +509,7 @@ export function CanvasViewport({
           onMouseLeave={handleMouseLeave}
           onSelectObject={handleSelectObject}
           onDragObjectEnd={handleDragObjectEnd}
+          onDragConnectorEnd={handleDragConnectorEnd}
           onTransformObjectEnd={handleTransformObjectEnd}
           onStartEdit={setEditingId}
         />
@@ -474,6 +523,7 @@ export function CanvasViewport({
 
         {editingObject && editingScreenPos && editingObject.type !== 'connector' && (
           <textarea
+            ref={textareaRef}
             autoFocus
             className="canvas-text-editor"
             aria-label="Edit object text"

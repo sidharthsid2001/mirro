@@ -34,6 +34,7 @@ interface CanvasStageProps {
   onMouseLeave: () => void;
   onSelectObject: (id: string, additive: boolean) => void;
   onDragObjectEnd: (id: string, x: number, y: number) => void;
+  onDragConnectorEnd: (id: string, dx: number, dy: number) => void;
   onTransformObjectEnd: (id: string, node: Konva.Node) => void;
   onStartEdit: (id: string) => void;
 }
@@ -55,6 +56,7 @@ export function CanvasStage({
   onMouseLeave,
   onSelectObject,
   onDragObjectEnd,
+  onDragConnectorEnd,
   onTransformObjectEnd,
   onStartEdit,
 }: CanvasStageProps) {
@@ -86,6 +88,7 @@ export function CanvasStage({
           layerRef={objectLayerRef}
           onSelect={onSelectObject}
           onDragEnd={onDragObjectEnd}
+          onDragConnectorEnd={onDragConnectorEnd}
           onTransformEnd={onTransformObjectEnd}
           onStartEdit={onStartEdit}
         />
