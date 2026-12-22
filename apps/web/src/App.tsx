@@ -1,18 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BoardIdSchema, type PresenceUser, type StickyNote } from '@mirro/shared';
+import { BoardIdSchema, type CanvasObject, type PresenceUser } from '@mirro/shared';
 import {
   MirroBoardProvider,
   type CollaboratorPresence,
   type ConnectionStatus,
+  type UndoState,
 } from './lib/board-provider';
-import {
-  STICKY_COLORS,
-  createStickyNote,
-  deleteStickyNote,
-  getNotesMap,
-  readStickyNotes,
-  updateStickyNote,
-} from './lib/board-store';
+import { getObjectsMap, readCanvasObjects } from './lib/board-store';
+import { CanvasViewport } from './components/canvas/CanvasViewport';
 
 const COLLABORATOR_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#9333ea', '#ea580c', '#0d9488'];
 
@@ -59,41 +54,47 @@ export function App() {
   const [idbSynced, setIdbSynced] = useState<boolean>(false);
   const [manualOffline, setManualOffline] = useState<boolean>(false);
   const [collaborators, setCollaborators] = useState<CollaboratorPresence[]>([]);
-  const [notes, setNotes] = useState<StickyNote[]>([]);
-  const providerRef = useRef<MirroBoardProvider | null>(null);
-  const dragStateRef = useRef<{
-    noteId: string;
-    startClientX: number;
-    startClientY: number;
-    origX: number;
-    origY: number;
-  } | null>(null);
+  const [objects, setObjects] = useState<CanvasObject[]>([]);
+  const [undoState, setUndoState] = useState<UndoState>({ canUndo: false, canRedo: false });
+  const [provider, setProvider] = useState<MirroBoardProvider | null>(null);
 
   useEffect(() => {
-    const provider = new MirroBoardProvider(boardId, localUserRef.current);
-    providerRef.current = provider;
-    setIdbSynced(provider.indexeddb.synced);
+    const nextProvider = new MirroBoardProvider(boardId, localUserRef.current);
+    setProvider(nextProvider);
+    setIdbSynced(nextProvider.indexeddb.synced);
     setManualOffline(false);
 
-    const syncNotes = () => {
-      setNotes(readStickyNotes(provider.doc));
+    let rafId: number | null = null;
+    const syncObjects = () => {
+      if (rafId !== null) {
+        return;
+      }
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        setObjects(readCanvasObjects(nextProvider.doc));
+      });
     };
 
-    const notesMap = getNotesMap(provider.doc);
-    notesMap.observe(syncNotes);
-    syncNotes();
+    const objectsMap = getObjectsMap(nextProvider.doc);
+    objectsMap.observeDeep(syncObjects);
+    setObjects(readCanvasObjects(nextProvider.doc));
 
-    const unsubStatus = provider.onStatusChange(setStatus);
-    const unsubIdb = provider.onIndexedDbSynced(setIdbSynced);
-    const unsubPresence = provider.onPresenceChange(setCollaborators);
+    const unsubStatus = nextProvider.onStatusChange(setStatus);
+    const unsubIdb = nextProvider.onIndexedDbSynced(setIdbSynced);
+    const unsubPresence = nextProvider.onPresenceChange(setCollaborators);
+    const unsubUndo = nextProvider.onUndoStateChange(setUndoState);
 
     return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
       unsubStatus();
       unsubIdb();
       unsubPresence();
-      notesMap.unobserve(syncNotes);
-      provider.destroy();
-      providerRef.current = null;
+      unsubUndo();
+      objectsMap.unobserveDeep(syncObjects);
+      nextProvider.destroy();
+      setProvider(null);
     };
   }, [boardId]);
 
@@ -110,7 +111,6 @@ export function App() {
   };
 
   const handleToggleOffline = () => {
-    const provider = providerRef.current;
     if (!provider) {
       return;
     }
@@ -125,33 +125,7 @@ export function App() {
     localUserRef.current = updated;
     setLocalUser(updated);
     sessionStorage.setItem('mirro-user-name', updated.name);
-    providerRef.current?.setLocalUser(updated);
-  };
-
-  const handleAddNote = () => {
-    const provider = providerRef.current;
-    if (!provider) {
-      return;
-    }
-    createStickyNote(provider.doc);
-  };
-
-  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragStateRef.current;
-    const provider = providerRef.current;
-    if (!drag || !provider) {
-      return;
-    }
-    const dx = event.clientX - drag.startClientX;
-    const dy = event.clientY - drag.startClientY;
-    updateStickyNote(provider.doc, drag.noteId, {
-      x: Math.max(8, Math.round(drag.origX + dx)),
-      y: Math.max(8, Math.round(drag.origY + dy)),
-    });
-  };
-
-  const handlePointerUp = () => {
-    dragStateRef.current = null;
+    provider?.setLocalUser(updated);
   };
 
   const statusBadgeClass = useMemo(() => {
@@ -180,28 +154,8 @@ export function App() {
               Open
             </button>
           </form>
-        </div>
-
-        <div className="status-group">
-          <span className={statusBadgeClass} data-testid="connection-status">
-            {formatStatusLabel(status)}
-          </span>
-          <span className="pill pill-neutral" title="IndexedDB offline persistence">
-            {idbSynced ? 'IndexedDB synced' : 'Loading local cache...'}
-          </span>
-          <button type="button" className="btn-secondary" onClick={handleToggleOffline}>
-            {manualOffline ? 'Reconnect' : 'Go Offline'}
-          </button>
-        </div>
-      </header>
-
-      <section className="subbar" aria-label="Board controls and collaborators">
-        <div className="toolbar-actions">
-          <button type="button" className="btn-primary" onClick={handleAddNote}>
-            + Add Sticky Note
-          </button>
           <span className="meta-text">
-            Board: <strong>{boardId}</strong> · {notes.length} notes
+            {objects.length} {objects.length === 1 ? 'object' : 'objects'}
           </span>
         </div>
 
@@ -230,89 +184,28 @@ export function App() {
             ))}
           </ul>
         </div>
-      </section>
 
-      <main
-        className="canvas-surface"
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-      >
-        {notes.length === 0 ? (
-          <div className="empty-state">
-            <p>No sticky notes on this board yet.</p>
-            <p className="meta-text">
-              Click <strong>+ Add Sticky Note</strong> or open this URL in another browser window to
-              collaborate in real time.
-            </p>
-          </div>
-        ) : (
-          notes.map((note) => (
-            <article
-              key={note.id}
-              className="sticky-note"
-              style={{
-                left: `${note.x}px`,
-                top: `${note.y}px`,
-                width: `${note.w}px`,
-                minHeight: `${note.h}px`,
-                backgroundColor: note.color,
-              }}
-            >
-              <div
-                className="sticky-header"
-                onPointerDown={(e) => {
-                  dragStateRef.current = {
-                    noteId: note.id,
-                    startClientX: e.clientX,
-                    startClientY: e.clientY,
-                    origX: note.x,
-                    origY: note.y,
-                  };
-                }}
-              >
-                <div className="color-picker">
-                  {STICKY_COLORS.map((swatch) => (
-                    <button
-                      key={swatch}
-                      type="button"
-                      className="swatch-btn"
-                      style={{ backgroundColor: swatch }}
-                      aria-label={`Set note color ${swatch}`}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() =>
-                        providerRef.current &&
-                        updateStickyNote(providerRef.current.doc, note.id, { color: swatch })
-                      }
-                    />
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  className="delete-btn"
-                  aria-label="Delete sticky note"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() =>
-                    providerRef.current && deleteStickyNote(providerRef.current.doc, note.id)
-                  }
-                >
-                  ×
-                </button>
-              </div>
-              <textarea
-                className="sticky-textarea"
-                value={note.text}
-                placeholder="Write a note..."
-                aria-label="Sticky note text"
-                onChange={(e) =>
-                  providerRef.current &&
-                  updateStickyNote(providerRef.current.doc, note.id, { text: e.target.value })
-                }
-              />
-            </article>
-          ))
-        )}
-      </main>
+        <div className="status-group">
+          <span className={statusBadgeClass} data-testid="connection-status">
+            {formatStatusLabel(status)}
+          </span>
+          <span className="pill pill-neutral" title="IndexedDB offline persistence">
+            {idbSynced ? 'IndexedDB synced' : 'Loading local cache...'}
+          </span>
+          <button type="button" className="btn-secondary" onClick={handleToggleOffline}>
+            {manualOffline ? 'Reconnect' : 'Go Offline'}
+          </button>
+        </div>
+      </header>
+
+      {provider && (
+        <CanvasViewport
+          provider={provider}
+          objects={objects}
+          collaborators={collaborators}
+          undoState={undoState}
+        />
+      )}
     </div>
   );
 }

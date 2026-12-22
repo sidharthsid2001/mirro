@@ -8,8 +8,15 @@ import {
   PresenceUserSchema,
   WS_MESSAGE_AWARENESS,
   WS_MESSAGE_SYNC,
+  type Point,
   type PresenceUser,
 } from '@mirro/shared';
+import {
+  LOCAL_EDIT_ORIGIN,
+  getLegacyNotesMap,
+  getObjectsMap,
+  migrateLegacyNotesToObjects,
+} from './board-store';
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline';
 
@@ -17,6 +24,11 @@ export interface CollaboratorPresence {
   clientId: number;
   user: PresenceUser;
   isLocal: boolean;
+}
+
+export interface UndoState {
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 const REMOTE_WS_ORIGIN = 'remote-ws';
@@ -28,13 +40,14 @@ function buildWsUrl(boardId: string): string {
 
 /**
  * Coordinates Y.Doc synchronization over WebSocket, IndexedDB offline persistence,
- * and ephemeral collaborator presence via Yjs Awareness.
+ * per-user Y.UndoManager history, and ephemeral collaborator presence/cursors via Awareness.
  */
 export class MirroBoardProvider {
   readonly boardId: string;
   readonly doc: Y.Doc;
   readonly awareness: awarenessProtocol.Awareness;
   readonly indexeddb: IndexeddbPersistence;
+  readonly undoManager: Y.UndoManager;
 
   private ws: WebSocket | null = null;
   private status: ConnectionStatus = 'connecting';
@@ -42,28 +55,42 @@ export class MirroBoardProvider {
   private destroyed = false;
   private reconnectTimer: number | null = null;
   private reconnectAttempt = 0;
+  private localUser: PresenceUser;
+  private cursorRafId: number | null = null;
+  private pendingCursor: Point | null | undefined = undefined;
 
   private readonly statusListeners = new Set<(status: ConnectionStatus) => void>();
   private readonly syncedListeners = new Set<(synced: boolean) => void>();
   private readonly presenceListeners = new Set<(collaborators: CollaboratorPresence[]) => void>();
+  private readonly undoListeners = new Set<(state: UndoState) => void>();
 
   constructor(boardId: string, localUser: PresenceUser) {
     this.boardId = boardId;
+    this.localUser = { ...localUser, cursor: null, selectedIds: [] };
     this.doc = new Y.Doc();
     this.awareness = new awarenessProtocol.Awareness(this.doc);
     this.indexeddb = new IndexeddbPersistence(`mirro-board-${boardId}`, this.doc);
+    this.undoManager = new Y.UndoManager(getObjectsMap(this.doc), {
+      trackedOrigins: new Set([LOCAL_EDIT_ORIGIN]),
+      captureTimeout: 450,
+    });
 
-    this.awareness.setLocalState({ user: localUser });
+    this.awareness.setLocalState({ user: this.localUser });
 
     this.indexeddb.on('synced', () => {
+      migrateLegacyNotesToObjects(this.doc);
       for (const listener of this.syncedListeners) {
         listener(true);
       }
     });
 
+    getLegacyNotesMap(this.doc).observe(this.handleLegacyNotesChange);
     this.doc.on('update', this.handleLocalDocUpdate);
     this.awareness.on('update', this.handleLocalAwarenessUpdate);
     this.awareness.on('change', this.emitPresence);
+    this.undoManager.on('stack-item-added', this.emitUndoState);
+    this.undoManager.on('stack-item-popped', this.emitUndoState);
+    this.undoManager.on('stack-cleared', this.emitUndoState);
 
     window.addEventListener('online', this.handleBrowserOnline);
     window.addEventListener('offline', this.handleBrowserOffline);
@@ -103,6 +130,31 @@ export class MirroBoardProvider {
     return () => this.presenceListeners.delete(listener);
   }
 
+  onUndoStateChange(listener: (state: UndoState) => void): () => void {
+    this.undoListeners.add(listener);
+    listener(this.getUndoState());
+    return () => this.undoListeners.delete(listener);
+  }
+
+  getUndoState(): UndoState {
+    return {
+      canUndo: this.undoManager.canUndo(),
+      canRedo: this.undoManager.canRedo(),
+    };
+  }
+
+  undo(): void {
+    this.undoManager.undo();
+  }
+
+  redo(): void {
+    this.undoManager.redo();
+  }
+
+  stopCapturing(): void {
+    this.undoManager.stopCapturing();
+  }
+
   getCollaborators(): CollaboratorPresence[] {
     const result: CollaboratorPresence[] = [];
     for (const [clientId, state] of this.awareness.getStates().entries()) {
@@ -120,8 +172,34 @@ export class MirroBoardProvider {
     return result.sort((a, b) => Number(b.isLocal) - Number(a.isLocal));
   }
 
-  setLocalUser(user: PresenceUser): void {
-    this.awareness.setLocalState({ user });
+  setLocalUser(user: Pick<PresenceUser, 'name' | 'color'>): void {
+    this.localUser = { ...this.localUser, name: user.name, color: user.color };
+    this.awareness.setLocalState({ user: this.localUser });
+  }
+
+  setLocalSelection(selectedIds: string[]): void {
+    this.localUser = { ...this.localUser, selectedIds: selectedIds.slice(0, 100) };
+    this.awareness.setLocalState({ user: this.localUser });
+  }
+
+  /**
+   * Throttles cursor updates to animation frames so high-frequency pointer moves
+   * do not flood the WebSocket.
+   */
+  setLocalCursor(cursor: Point | null): void {
+    this.pendingCursor = cursor;
+    if (this.cursorRafId !== null) {
+      return;
+    }
+    this.cursorRafId = window.requestAnimationFrame(() => {
+      this.cursorRafId = null;
+      if (this.destroyed || this.pendingCursor === undefined) {
+        return;
+      }
+      this.localUser = { ...this.localUser, cursor: this.pendingCursor };
+      this.pendingCursor = undefined;
+      this.awareness.setLocalState({ user: this.localUser });
+    });
   }
 
   setManualOffline(offline: boolean): void {
@@ -172,7 +250,6 @@ export class MirroBoardProvider {
       this.reconnectAttempt = 0;
       this.setStatus('connected');
 
-      // Initiate Yjs sync step 1 and re-announce local presence.
       const syncEncoder = encoding.createEncoder();
       encoding.writeVarUint(syncEncoder, WS_MESSAGE_SYNC);
       syncProtocol.writeSyncStep1(syncEncoder, this.doc);
@@ -245,6 +322,10 @@ export class MirroBoardProvider {
     }
   }
 
+  private handleLegacyNotesChange = (): void => {
+    migrateLegacyNotesToObjects(this.doc);
+  };
+
   private handleLocalDocUpdate = (update: Uint8Array, origin: unknown): void => {
     if (origin === REMOTE_WS_ORIGIN || origin === this.indexeddb) {
       return;
@@ -286,6 +367,13 @@ export class MirroBoardProvider {
     }
   };
 
+  private emitUndoState = (): void => {
+    const state = this.getUndoState();
+    for (const listener of this.undoListeners) {
+      listener(state);
+    }
+  };
+
   private handleBrowserOnline = (): void => {
     if (!this.manualOffline) {
       this.reconnectAttempt = 0;
@@ -305,11 +393,20 @@ export class MirroBoardProvider {
   destroy(): void {
     this.destroyed = true;
     this.clearReconnectTimer();
+    if (this.cursorRafId !== null) {
+      window.cancelAnimationFrame(this.cursorRafId);
+      this.cursorRafId = null;
+    }
     window.removeEventListener('online', this.handleBrowserOnline);
     window.removeEventListener('offline', this.handleBrowserOffline);
+    getLegacyNotesMap(this.doc).unobserve(this.handleLegacyNotesChange);
     this.doc.off('update', this.handleLocalDocUpdate);
     this.awareness.off('update', this.handleLocalAwarenessUpdate);
     this.awareness.off('change', this.emitPresence);
+    this.undoManager.off('stack-item-added', this.emitUndoState);
+    this.undoManager.off('stack-item-popped', this.emitUndoState);
+    this.undoManager.off('stack-cleared', this.emitUndoState);
+    this.undoManager.destroy();
     if (this.ws) {
       this.ws.close(1000, 'Provider destroyed');
       this.ws = null;
