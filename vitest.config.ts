@@ -7,7 +7,7 @@ export default defineConfig({
       {
         test: {
           name: 'unit',
-          include: ['tests/shared.test.ts', 'tests/sync.test.ts'],
+          include: ['tests/shared.test.ts', 'tests/sync.test.ts', 'tests/canvas-model.test.ts'],
           environment: 'node',
         },
       },

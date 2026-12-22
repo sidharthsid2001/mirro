@@ -1,6 +1,6 @@
 # Mirro Architecture
 
-> **Status:** Phase 1 realtime collaboration proof-of-concept is implemented (`MirroBoardDO` WebSocket hibernation + SQLite update log + Yjs + IndexedDB + Awareness). Authentication, full canvas shapes/connectors, snapshots/history, comments, evaluation API, and AI facilitator remain planned.
+> **Status:** Phase 2 core infinite whiteboard implemented (`react-konva` + `konva`, 6 collaborative object types, granular `Y.Map` + `Y.Text` CRDT model, Phase 1 migration, live cursors, per-user `Y.UndoManager`). Authentication, snapshots/history, comments, evaluation API, and AI facilitator remain planned.
 
 ## 1. Goals and constraints
 
@@ -132,10 +132,14 @@ Treat AI output as untrusted data: validate object types, coordinates, text leng
 - **AI service quotas:** Availability and model quotas can vary. Use a provider adapter and return a clear quota/error state; never silently claim an AI operation succeeded.
 - **Shared undo:** Local undo is straightforward; cross-client undo requires explicit transaction ownership and tests.
 
-## 11. Open implementation decisions
+## 11. Phase 2 Canvas & CRDT Object Decisions
 
-- Select and benchmark the canvas rendering library.
-- Confirm Durable Object WebSocket lifecycle and hibernation behavior with the chosen Yjs integration.
-- Finalize snapshot serialization, schema versioning, and compaction recovery.
-- Choose the AI model/provider based on verified availability and quota at implementation time.
-- Define deployment secrets and environment bindings without committing credentials.
+- **Canvas Renderer:** `react-konva@19.3.2` + `konva@10.14.0` (compatible with React 19.3.1), using memoized per-object components (`StickyNoteObject`, `RectangleObject`, `EllipseObjectView`, `TextObjectView`, `ConnectorObjectView`, `FrameObjectView`), `Konva.Transformer` with scale normalization (`scaleX`/`scaleY` folded into canonical `w`/`h` on `transformEnd`), and a zero-overhead CSS radial-gradient dot grid synchronized to the local viewport.
+- **Viewport Separation:** `ViewportState` (`x`, `y`, `zoom`) in `apps/web/src/lib/viewport.ts` is strictly local to each browser session so panning/zooming never moves another collaborator's screen.
+- **Granular CRDT Object Model & Phase 1 Migration:** Board objects live in `doc.getMap<Y.Map<unknown>>('objects')`, where each object is a nested `Y.Map` and `text` is a `Y.Text`. Concurrent edits to different properties (e.g., position vs. color vs. text) merge without overwriting each other. `migrateLegacyNotesToObjects(doc)` idempotently migrates Phase 1 `notes` entries into `objects` with `MIGRATION_ORIGIN` while preserving legacy entries.
+- **Per-User Collaborative Undo/Redo:** `Y.UndoManager` tracks only `LOCAL_EDIT_ORIGIN`, excluding remote WebSocket (`remote-ws`), IndexedDB, and migration transactions from the local undo stack. Undo/redo emits standard Yjs updates that synchronize to all peers.
+- **Connectors:** Connectors store `startPoint`, `endPoint`, and optional `startObjectId`/`endObjectId` references; moving or resizing an anchored object updates attached connector endpoints in the same transaction.
+- **Open Implementation Decisions:**
+  - Finalize snapshot compaction and version history recovery (Phase 4).
+  - Choose AI model/provider based on verified availability and quota (Phase 6).
+  - Define deployment secrets and environment bindings without committing credentials.
