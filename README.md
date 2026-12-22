@@ -21,17 +21,17 @@ The initial architecture is planned around a TypeScript web client, Cloudflare W
 
 ## Feature status
 
-| Area                                     | Status      |
-| ---------------------------------------- | ----------- |
-| Public repository                        | Complete    |
-| Initial project documentation            | In progress |
-| Authentication and workspace permissions | Planned     |
-| Canvas interactions                      | Planned     |
-| CRDT realtime synchronization            | Planned     |
-| Offline support and persistence          | Planned     |
-| Comments and mentions                    | Planned     |
-| AI facilitator                           | Planned     |
-| Deployment and evaluation endpoints      | Planned     |
+| Area                                     | Status                                                  |
+| ---------------------------------------- | ------------------------------------------------------- |
+| Public repository                        | Complete                                                |
+| Initial project documentation            | In progress                                             |
+| Authentication and workspace permissions | Planned                                                 |
+| Canvas interactions                      | Planned (Phase 1 sticky-note POC implemented)           |
+| CRDT realtime synchronization            | Phase 1 POC Complete                                    |
+| Offline support and persistence          | Phase 1 POC Complete (IndexedDB + DO SQLite update log) |
+| Comments and mentions                    | Planned                                                 |
+| AI facilitator                           | Planned                                                 |
+| Deployment and evaluation endpoints      | Planned                                                 |
 
 ## Local setup
 
@@ -57,6 +57,14 @@ Run the React + Vite frontend (`http://localhost:5173/`):
 ```powershell
 npm.cmd run dev:web
 ```
+
+### Testing realtime collaboration locally
+
+1. Start both `npm.cmd run dev:worker` and `npm.cmd run dev:web` in separate terminals.
+2. Open `http://localhost:5173/?board=demo-board` in a normal browser window and an incognito window.
+3. Add, edit, drag, or delete sticky notes in either window and observe real-time updates and collaborator presence.
+4. Click **Go Offline** in one window, create or edit notes, then click **Reconnect** to verify offline edits merge cleanly.
+5. Refresh the page to verify IndexedDB and Durable Object SQLite persistence.
 
 ### Verification scripts
 

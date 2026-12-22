@@ -1,6 +1,6 @@
 # Mirro Architecture
 
-> **Status:** Initial architecture proposal. This document describes the intended design, not completed functionality. Revise it when implementation and platform tests confirm the decisions.
+> **Status:** Phase 1 realtime collaboration proof-of-concept is implemented (`MirroBoardDO` WebSocket hibernation + SQLite update log + Yjs + IndexedDB + Awareness). Authentication, full canvas shapes/connectors, snapshots/history, comments, evaluation API, and AI facilitator remain planned.
 
 ## 1. Goals and constraints
 
@@ -41,17 +41,17 @@ flowchart LR
 | Durable Object SQLite storage | Persist incremental CRDT updates and compacted snapshots for the board |
 | Async AI handler and provider adapter | Run clustering, diagram generation, and summary jobs; validate output before applying edits |
 
-## 3. Realtime data flow
+## 3. Realtime data flow (Phase 1 implemented)
 
-1. A client authenticates and requests access to a board.
-2. The API verifies membership and the requested role.
-3. The client connects to the board's Durable Object over WebSocket.
-4. The Durable Object loads the persisted Yjs state and synchronizes the client.
-5. Client edits are represented as CRDT updates and broadcast to connected clients.
-6. Updates are persisted incrementally; compaction periodically creates a snapshot and prunes superseded update records.
-7. On reconnect, the client exchanges state with the server. Offline edits stored locally are merged through Yjs synchronization.
-
-The server must validate permissions for every write path. A read-only viewer must not be able to mutate the document by bypassing the UI.
+1. The browser client instantiates `MirroBoardProvider` (`apps/web/src/lib/board-provider.ts`), attaching `IndexeddbPersistence` (`y-indexeddb`) to a local `Y.Doc` and `Awareness` (`y-protocols/awareness`).
+2. In local development (`ENVIRONMENT === "development"` or `"test"`), the client opens a WebSocket to `/api/boards/:boardId/ws`. Production environments reject this unauthenticated route with `403`.
+3. The Worker validates `:boardId` (`BoardIdSchema`) and forwards the upgrade request to `MirroBoardDO` (`env.BOARD_DO.idFromName(boardId)`).
+4. `MirroBoardDO` (`apps/worker/src/board-do.ts`) accepts the socket via Cloudflare's WebSocket Hibernation API (`this.ctx.acceptWebSocket(server)`), stores lightweight connection metadata via `server.serializeAttachment()`, reconstructs the `Y.Doc` lazily from SQLite if woken from hibernation, and sends `SyncStep1`.
+5. Binary messages follow `y-protocols` framing (`0` = sync, `1` = awareness):
+   - Sync messages are processed with `syncProtocol.readSyncMessage(decoder, encoder, doc, ws)` using the sender `WebSocket` as the Yjs transaction origin.
+   - New `Y.Doc` updates are persisted synchronously to Durable Object SQLite (`board_updates`: `id`, `update_payload`, `created_at`, `schema_version`) **before** being broadcast to all other connected sockets.
+   - Awareness updates are relayed to peer sockets without persisting to SQLite. On `webSocketClose` / `webSocketError`, `MirroBoardDO` broadcasts an awareness removal update for the socket's attached `awarenessClientId`.
+6. On reconnect, `MirroBoardProvider` re-sends `SyncStep1` and re-announces local awareness, merging any offline edits stored in IndexedDB cleanly via Yjs.
 
 ## 4. Initial data model
 
