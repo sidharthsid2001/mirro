@@ -14,6 +14,7 @@ import {
 } from './lib/board-provider';
 import { getObjectsMap, readCanvasObjects } from './lib/board-store';
 import { CanvasViewport } from './components/canvas/CanvasViewport';
+import { HistoryPanel } from './components/HistoryPanel';
 
 const COLLABORATOR_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#9333ea', '#ea580c', '#0d9488'];
 
@@ -70,6 +71,7 @@ export function App() {
   const [objects, setObjects] = useState<CanvasObject[]>([]);
   const [undoState, setUndoState] = useState<UndoState>({ canUndo: false, canRedo: false });
   const [provider, setProvider] = useState<MirroBoardProvider | null>(null);
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
 
   useEffect(() => {
     const nextProvider = new MirroBoardProvider(boardId, localUserRef.current, authToken || null);
@@ -212,17 +214,35 @@ export function App() {
           <button type="button" className="btn-secondary" onClick={handleToggleOffline}>
             {manualOffline ? 'Reconnect' : 'Go Offline'}
           </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setHistoryOpen((prev) => !prev)}
+            aria-expanded={historyOpen}
+          >
+            History
+          </button>
         </div>
       </header>
 
-      {provider && (
-        <CanvasViewport
-          provider={provider}
-          objects={objects}
-          collaborators={collaborators}
-          undoState={undoState}
-        />
-      )}
+      <div className="main-content">
+        {provider && (
+          <CanvasViewport
+            provider={provider}
+            objects={objects}
+            collaborators={collaborators}
+            undoState={undoState}
+          />
+        )}
+        {historyOpen && (
+          <HistoryPanel
+            boardId={boardId}
+            authToken={authToken}
+            role={role}
+            onClose={() => setHistoryOpen(false)}
+          />
+        )}
+      </div>
     </div>
   );
 }

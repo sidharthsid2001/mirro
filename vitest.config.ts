@@ -32,7 +32,12 @@ export default defineConfig({
         ],
         test: {
           name: 'workers',
-          include: ['tests/worker.test.ts', 'tests/board-do.test.ts', 'tests/auth-eval.test.ts'],
+          include: [
+            'tests/worker.test.ts',
+            'tests/board-do.test.ts',
+            'tests/auth-eval.test.ts',
+            'tests/persistence-history.test.ts',
+          ],
         },
       },
     ],

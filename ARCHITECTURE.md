@@ -1,6 +1,6 @@
 # Mirro Architecture
 
-> **Status:** Phase 3 API, authentication, D1 relational metadata, permission matrix, evaluation API, and WebSocket ticket authorization are implemented. Snapshot compaction/history, comments, AI facilitator, and remote Cloudflare deployment remain planned.
+> **Status:** Phase 4 durable persistence, crash-safe snapshots/compaction, and version history are implemented. Comments, AI facilitator, and remote Cloudflare deployment remain planned.
 
 ## 1. Goals and constraints
 

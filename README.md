@@ -21,17 +21,17 @@ The initial architecture is planned around a TypeScript web client, Cloudflare W
 
 ## Feature status
 
-| Area                                     | Status                                                                                 |
-| ---------------------------------------- | -------------------------------------------------------------------------------------- |
-| Public repository                        | Complete                                                                               |
-| Initial project documentation            | In progress                                                                            |
-| Authentication and workspace permissions | Phase 3 Complete (D1 schema, bearer token hashes, workspaces, share links, WS tickets) |
-| Canvas interactions                      | Phase 2 Complete (Infinite pan/zoom, 6 object types, transforms, undo/redo)            |
-| CRDT realtime synchronization            | Phase 1 POC Complete (Extended with granular `objects` map, `Y.Text`, live cursors)    |
-| Offline support and persistence          | Phase 1 POC Complete (IndexedDB + DO SQLite update log)                                |
-| Comments and mentions                    | Planned                                                                                |
-| AI facilitator                           | Planned                                                                                |
-| Deployment and evaluation endpoints      | Evaluation API Complete locally (`ENABLE_EVAL_API` gated); remote deployment planned   |
+| Area                                     | Status                                                                                    |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Public repository                        | Complete                                                                                  |
+| Initial project documentation            | In progress                                                                               |
+| Authentication and workspace permissions | Phase 3 Complete (D1 schema, bearer token hashes, workspaces, share links, WS tickets)    |
+| Canvas interactions                      | Phase 2 Complete (Infinite pan/zoom, 6 object types, transforms, undo/redo)               |
+| CRDT realtime synchronization            | Phase 1 POC Complete (Extended with granular `objects` map, `Y.Text`, live cursors)       |
+| Offline support and persistence          | Phase 4 Complete (IndexedDB + DO SQLite updates, snapshots, compaction & version history) |
+| Comments and mentions                    | Planned                                                                                   |
+| AI facilitator                           | Planned                                                                                   |
+| Deployment and evaluation endpoints      | Evaluation API Complete locally (`ENABLE_EVAL_API` gated); remote deployment planned      |
 
 ## Local setup
 

@@ -99,6 +99,44 @@ export const AuthSessionInputSchema = z.object({
 });
 export type AuthSessionInput = z.infer<typeof AuthSessionInputSchema>;
 
+export const SnapshotKindSchema = z.enum(['automatic', 'manual']);
+export type SnapshotKind = z.infer<typeof SnapshotKindSchema>;
+
+export const SnapshotStatusSchema = z.enum(['pending', 'ready', 'failed']);
+export type SnapshotStatus = z.infer<typeof SnapshotStatusSchema>;
+
+export const CreateSnapshotInputSchema = z.object({
+  label: z.string().trim().min(1).max(120),
+});
+export type CreateSnapshotInput = z.infer<typeof CreateSnapshotInputSchema>;
+
+export const SnapshotMetadataSchema = z.object({
+  id: z.string().min(1),
+  kind: SnapshotKindSchema,
+  status: SnapshotStatusSchema,
+  label: z.string().nullable(),
+  createdBy: z.string().nullable(),
+  createdAt: z.number().int().nonnegative(),
+  schemaVersion: z.number().int().positive(),
+  checksum: z.string().min(1),
+  coveredUpdateId: z.number().int().nonnegative(),
+  byteLength: z.number().int().nonnegative(),
+});
+export type SnapshotMetadata = z.infer<typeof SnapshotMetadataSchema>;
+
+export const PersistenceDiagnosticsSchema = z.object({
+  totalUpdates: z.number().int().nonnegative(),
+  pendingUpdates: z.number().int().nonnegative(),
+  pendingBytes: z.number().int().nonnegative(),
+  totalSnapshots: z.number().int().nonnegative(),
+  readySnapshots: z.number().int().nonnegative(),
+  latestSnapshotAt: z.number().int().nonnegative().nullable(),
+  latestSnapshotBoundary: z.number().int().nonnegative().nullable(),
+  snapshotBytes: z.number().int().nonnegative(),
+  compactionStatus: z.enum(['idle', 'compacting']),
+});
+export type PersistenceDiagnostics = z.infer<typeof PersistenceDiagnosticsSchema>;
+
 /**
  * Exact response contract for POST /api/eval/session.
  */

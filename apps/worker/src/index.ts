@@ -192,6 +192,83 @@ app.patch('/api/boards/:boardId/objects/:id', async (c) => {
   );
 });
 
+// --- Version History & Persistence Diagnostics ---
+
+app.get('/api/boards/:boardId/snapshots', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'read');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const stub = getBoardStub(c.env, authorized.boardId);
+  return stub.fetch(
+    new Request('https://internal.do/internal/snapshots', {
+      method: 'GET',
+      headers: { 'x-mirro-internal': '1' },
+    }),
+  );
+});
+
+app.post('/api/boards/:boardId/snapshots', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'edit');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const rawBody = await c.req.text();
+  if (rawBody.length > 4_000) {
+    return c.json({ error: 'Payload too large' }, 413);
+  }
+  const stub = getBoardStub(c.env, authorized.boardId);
+  return stub.fetch(
+    new Request('https://internal.do/internal/snapshots', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-mirro-internal': '1',
+        'x-mirro-user-name': authorized.auth.displayName,
+      },
+      body: rawBody,
+    }),
+  );
+});
+
+app.post('/api/boards/:boardId/snapshots/:snapshotId/restore', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'edit');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const snapshotId = c.req.param('snapshotId');
+  if (!snapshotId || snapshotId.length > 128) {
+    return c.json({ error: 'Invalid snapshot ID' }, 400);
+  }
+  const stub = getBoardStub(c.env, authorized.boardId);
+  return stub.fetch(
+    new Request(
+      `https://internal.do/internal/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+      {
+        method: 'POST',
+        headers: {
+          'x-mirro-internal': '1',
+          'x-mirro-user-name': authorized.auth.displayName,
+        },
+      },
+    ),
+  );
+});
+
+app.get('/api/boards/:boardId/diagnostics', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'read');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const stub = getBoardStub(c.env, authorized.boardId);
+  return stub.fetch(
+    new Request('https://internal.do/internal/diagnostics', {
+      method: 'GET',
+      headers: { 'x-mirro-internal': '1' },
+    }),
+  );
+});
+
 // --- Auth, Workspaces, Boards & Share Links ---
 
 app.post('/api/auth/session', async (c) => {

@@ -470,3 +470,70 @@ export function deleteCanvasObjects(
 
   return deleted;
 }
+
+/**
+ * Replaces the live board's `objects` map with a validated list of historical objects
+ * inside a single Yjs transaction, constructing fresh Y.Map and Y.Text instances so
+ * all connected clients observe a clean collaborative state transition.
+ */
+export function replaceCanvasObjects(
+  doc: Y.Doc,
+  objects: CanvasObject[],
+  origin: unknown = LOCAL_EDIT_ORIGIN,
+): void {
+  const objectsMap = getObjectsMap(doc);
+
+  doc.transact(() => {
+    for (const existingId of Array.from(objectsMap.keys())) {
+      objectsMap.delete(existingId);
+    }
+
+    for (const obj of objects) {
+      const objMap = new Y.Map<unknown>();
+      objMap.set('id', obj.id);
+      objMap.set('type', obj.type);
+      objMap.set('x', obj.x);
+      objMap.set('y', obj.y);
+      objMap.set('w', obj.w);
+      objMap.set('h', obj.h);
+      objMap.set('text', new Y.Text(obj.text));
+      objMap.set('rotation', obj.rotation);
+      objMap.set('zIndex', obj.zIndex);
+      objMap.set('updatedAt', obj.updatedAt);
+
+      switch (obj.type) {
+        case 'sticky':
+          objMap.set('color', obj.color);
+          objMap.set('fontSize', obj.fontSize);
+          break;
+        case 'rect':
+        case 'ellipse':
+          objMap.set('fill', obj.fill);
+          objMap.set('stroke', obj.stroke);
+          objMap.set('strokeWidth', obj.strokeWidth);
+          break;
+        case 'text':
+          objMap.set('color', obj.color);
+          objMap.set('fontSize', obj.fontSize);
+          break;
+        case 'connector':
+          objMap.set('stroke', obj.stroke);
+          objMap.set('strokeWidth', obj.strokeWidth);
+          objMap.set('startPoint', obj.startPoint);
+          objMap.set('endPoint', obj.endPoint);
+          objMap.set('startObjectId', obj.startObjectId ?? null);
+          objMap.set('endObjectId', obj.endObjectId ?? null);
+          objMap.set('arrowEnd', obj.arrowEnd);
+          break;
+        case 'frame':
+          objMap.set('title', obj.title);
+          objMap.set('fill', obj.fill);
+          objMap.set('stroke', obj.stroke);
+          objMap.set('strokeWidth', obj.strokeWidth);
+          break;
+      }
+
+      objectsMap.set(obj.id, objMap);
+    }
+  }, origin);
+}
