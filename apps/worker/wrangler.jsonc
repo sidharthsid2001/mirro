@@ -3,6 +3,11 @@
   "name": "mirro-worker",
   "main": "src/index.ts",
   "compatibility_date": "2026-03-01",
+  "assets": {
+    "directory": "../web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"],
+  },
   "vars": {
     "ENVIRONMENT": "development",
     "ENABLE_EVAL_API": "false",
