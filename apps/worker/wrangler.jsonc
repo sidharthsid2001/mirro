@@ -9,6 +9,9 @@
     "AI_PROVIDER": "stub",
     "AI_MODEL": "gemini-3.5-flash-lite",
   },
+  "secrets": {
+    "required": ["GEMINI_API_KEY"],
+  },
   "durable_objects": {
     "bindings": [
       {
