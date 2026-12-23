@@ -3,8 +3,8 @@
 ## Provider Selection & Adapter Design
 
 - **Adapter Interface (`apps/worker/src/ai-provider.ts`):** `AiProvider` exposes `generateClusters`, `generateDiagram`, and `generateSummary`.
-- **Primary Real Provider (`GeminiAiProvider`):** Targets Google Gemini `gemini-2.5-flash` via the Gemini REST `generateContent` endpoint with `responseMimeType: 'application/json'` and `GEMINI_API_KEY` stored only in Worker secrets / `.dev.vars` (never exposed to browsers).
-  - _Note on real-provider verification:_ No `GEMINI_API_KEY` was configured in this local environment, so live Gemini API responses are **unverified**; local runs and tests execute against `StubAiProvider` (`providerMode: 'stub'`).
+- **Primary Real Provider (`GeminiAiProvider`):** Targets Google Gemini `gemini-3.5-flash-lite` (configurable via `AI_MODEL`) through the Gemini Interactions API (`POST https://generativelanguage.googleapis.com/v1beta/interactions`) with `response_format: { type: 'text', mime_type: 'application/json', schema }` and `GEMINI_API_KEY` stored only in Worker secrets / `.dev.vars` (never exposed to browsers). If `AI_PROVIDER=gemini` without `GEMINI_API_KEY`, the Worker returns an explicit `503 AI_CONFIGURATION_ERROR` rather than silently falling back to `StubAiProvider`.
+  - _Note on real-provider verification:_ No `GEMINI_API_KEY` was configured in this local environment, so live Gemini API responses are **unverified**; Interactions API requests/responses are verified via mocked unit tests and local runs execute against `StubAiProvider` (`providerMode: 'stub'`).
 - **Deterministic Local Stub (`StubAiProvider`):** Produces deterministic, schema-validated clustering, diagram, and summary outputs for offline/local development and automated tests, clearly labeled `Local Stub` (`providerMode: 'stub'`) in the UI and API responses.
 
 ## Asynchronous Job & Yjs Integration

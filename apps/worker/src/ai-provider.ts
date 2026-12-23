@@ -194,62 +194,236 @@ export class StubAiProvider implements AiProvider {
   }
 }
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const INTERACTIONS_API_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+
+const CLUSTER_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    schemaVersion: { type: 'integer', const: 1 },
+    clusters: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          noteIds: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['title', 'noteIds'],
+      },
+    },
+  },
+  required: ['schemaVersion', 'clusters'],
+} as const;
+
+const DIAGRAM_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    schemaVersion: { type: 'integer', const: 1 },
+    nodes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          key: { type: 'string' },
+          type: { type: 'string', enum: ['rect', 'ellipse', 'text'] },
+          label: { type: 'string' },
+          col: { type: 'integer' },
+          row: { type: 'integer' },
+        },
+        required: ['key', 'type', 'label', 'col', 'row'],
+      },
+    },
+    edges: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          from: { type: 'string' },
+          to: { type: 'string' },
+          label: { type: 'string' },
+        },
+        required: ['from', 'to'],
+      },
+    },
+  },
+  required: ['schemaVersion', 'nodes', 'edges'],
+} as const;
+
+const SUMMARY_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    schemaVersion: { type: 'integer', const: 1 },
+    summary: { type: 'string' },
+    themes: { type: 'array', items: { type: 'string' } },
+    decisions: { type: 'array', items: { type: 'string' } },
+    actionItems: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+          owner: { type: ['string', 'null'] },
+        },
+        required: ['text'],
+      },
+    },
+  },
+  required: ['schemaVersion', 'summary', 'themes', 'decisions', 'actionItems'],
+} as const;
+
+interface InteractionContentBlock {
+  type?: string;
+  text?: string;
+}
+
+interface InteractionStep {
+  type?: string;
+  step_type?: string;
+  content?: InteractionContentBlock[];
+}
+
+interface InteractionResponse {
+  id?: string;
+  status?: string;
+  model?: string;
+  steps?: InteractionStep[];
+  outputs?: InteractionContentBlock[];
+}
+
+export function extractInteractionsJson(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object') {
+    throw new AiProviderError('INVALID_AI_OUTPUT', 'Empty response from Gemini Interactions API');
+  }
+  const interaction = payload as InteractionResponse;
+  if (interaction.status === 'failed') {
+    throw new AiProviderError('PROVIDER_ERROR', 'Gemini interaction execution failed');
+  }
+
+  let rawText: string | undefined;
+
+  if (Array.isArray(interaction.steps)) {
+    for (let i = interaction.steps.length - 1; i >= 0; i -= 1) {
+      const step = interaction.steps[i];
+      const kind = step?.type ?? step?.step_type;
+      if (kind !== 'model_output' || !Array.isArray(step?.content)) {
+        continue;
+      }
+      const textBlock = step.content.find(
+        (block) => block?.type === 'text' && typeof block.text === 'string' && block.text.trim(),
+      );
+      if (textBlock?.text) {
+        rawText = textBlock.text;
+        break;
+      }
+    }
+  }
+
+  if (!rawText && Array.isArray(interaction.outputs)) {
+    const textBlock = interaction.outputs.find(
+      (block) => block?.type === 'text' && typeof block.text === 'string' && block.text.trim(),
+    );
+    if (textBlock?.text) {
+      rawText = textBlock.text;
+    }
+  }
+
+  if (!rawText) {
+    throw new AiProviderError(
+      'INVALID_AI_OUTPUT',
+      'No structured text output found in Gemini Interactions API response',
+    );
+  }
+
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    throw new AiProviderError(
+      'INVALID_AI_OUTPUT',
+      'Gemini Interactions API returned non-JSON output',
+    );
+  }
+}
+
 /**
- * Google Gemini API adapter using JSON mode (`responseMimeType: application/json`).
+ * Google Gemini API adapter using the v1beta Interactions API and structured JSON output.
  */
 export class GeminiAiProvider implements AiProvider {
   readonly mode = 'gemini' as const;
-  readonly modelName = 'gemini-2.5-flash';
+  readonly modelName: string;
 
-  constructor(private readonly apiKey: string) {}
+  constructor(
+    private readonly apiKey: string,
+    modelName?: string,
+  ) {
+    const trimmedKey = apiKey.trim();
+    if (!trimmedKey) {
+      throw new AiProviderError(
+        'AI_CONFIGURATION_ERROR',
+        'GEMINI_API_KEY is required when AI_PROVIDER=gemini',
+      );
+    }
+    this.apiKey = trimmedKey;
+    const trimmedModel = modelName?.trim();
+    this.modelName = trimmedModel && trimmedModel.length > 0 ? trimmedModel : DEFAULT_GEMINI_MODEL;
+  }
 
-  private async callGeminiJson(promptText: string): Promise<unknown> {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.modelName}:generateContent`;
-    const res = await fetch(url, {
+  private async callInteractionsJson(
+    promptText: string,
+    schema: Record<string, unknown>,
+  ): Promise<unknown> {
+    const res = await fetch(INTERACTIONS_API_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': this.apiKey,
       },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: promptText }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.2,
+        model: this.modelName,
+        input: promptText,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
         },
       }),
     });
 
+    if (res.status === 400) {
+      throw new AiProviderError('INVALID_AI_REQUEST', 'Gemini API rejected the request (HTTP 400)');
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new AiProviderError(
+        'INVALID_AI_CREDENTIALS',
+        `Gemini API authentication failed (HTTP ${res.status})`,
+      );
+    }
     if (res.status === 429) {
-      throw new AiProviderError('RATE_LIMITED', 'Gemini API free-tier rate limit exceeded');
+      throw new AiProviderError('RATE_LIMITED', 'Gemini API rate limit exceeded (HTTP 429)');
+    }
+    if (res.status >= 500) {
+      throw new AiProviderError(
+        'PROVIDER_UNAVAILABLE',
+        `Gemini API service error (HTTP ${res.status})`,
+      );
     }
     if (!res.ok) {
       throw new AiProviderError('PROVIDER_ERROR', `Gemini API returned HTTP ${res.status}`);
     }
 
-    const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
-      throw new AiProviderError('INVALID_AI_OUTPUT', 'Empty response from Gemini API');
-    }
-    try {
-      return JSON.parse(rawText);
-    } catch {
-      throw new AiProviderError('INVALID_AI_OUTPUT', 'Gemini API returned non-JSON output');
-    }
+    const payload: unknown = await res.json();
+    return extractInteractionsJson(payload);
   }
 
   async generateCluster(notes: Array<{ id: string; text: string }>): Promise<AiClusterOutput> {
     const instruction = `Group these sticky notes into thematic clusters. Return JSON matching {"schemaVersion":1,"clusters":[{"title":"...","noteIds":["..."]}]}. Only use these exact noteIds:\n${JSON.stringify(notes)}`;
-    const raw = await this.callGeminiJson(instruction);
+    const raw = await this.callInteractionsJson(instruction, CLUSTER_RESPONSE_SCHEMA);
     return validateClusterOutput(raw, new Set(notes.map((n) => n.id)));
   }
 
   async generateDiagram(prompt: string): Promise<AiDiagramOutput> {
     const instruction = `Create a clean architecture or flow diagram for "${prompt}". Return JSON matching {"schemaVersion":1,"nodes":[{"key":"k1","type":"rect|ellipse|text","label":"...","col":0,"row":0}],"edges":[{"from":"k1","to":"k2","label":"optional"}]}. Keep col 0..4 and row 0..4.`;
-    const raw = await this.callGeminiJson(instruction);
+    const raw = await this.callInteractionsJson(instruction, DIAGRAM_RESPONSE_SCHEMA);
     return validateDiagramOutput(raw);
   }
 
@@ -259,17 +433,32 @@ export class GeminiAiProvider implements AiProvider {
       .map((o) => ({ type: o.type, text: o.type === 'frame' ? o.title : o.text }));
     const corpus = items.map((i) => i.text).join('\n');
     const instruction = `Summarize this whiteboard strictly from its content without inventing owners or deadlines. Return JSON matching {"schemaVersion":1,"summary":"...","themes":["..."],"decisions":["..."],"actionItems":[{"text":"...","owner":null}]}. Content:\n${JSON.stringify(items)}`;
-    const raw = await this.callGeminiJson(instruction);
+    const raw = await this.callInteractionsJson(instruction, SUMMARY_RESPONSE_SCHEMA);
     return validateSummaryOutput(raw, corpus);
   }
 }
 
 export function resolveAiProvider(env: {
   AI_PROVIDER?: string;
+  AI_MODEL?: string;
   GEMINI_API_KEY?: string;
 }): AiProvider {
-  if (env.AI_PROVIDER === 'gemini' && env.GEMINI_API_KEY && env.GEMINI_API_KEY.trim().length > 0) {
-    return new GeminiAiProvider(env.GEMINI_API_KEY.trim());
+  const mode = env.AI_PROVIDER?.trim().toLowerCase() || 'stub';
+  if (mode === 'stub') {
+    return new StubAiProvider();
   }
-  return new StubAiProvider();
+  if (mode === 'gemini') {
+    const apiKey = env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      throw new AiProviderError(
+        'AI_CONFIGURATION_ERROR',
+        'AI_PROVIDER=gemini requires GEMINI_API_KEY to be configured on the Worker',
+      );
+    }
+    return new GeminiAiProvider(apiKey, env.AI_MODEL);
+  }
+  throw new AiProviderError(
+    'AI_CONFIGURATION_ERROR',
+    `Unsupported AI_PROVIDER "${env.AI_PROVIDER}". Expected "stub" or "gemini".`,
+  );
 }
