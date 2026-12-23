@@ -1,7 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
-import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import {
@@ -41,6 +40,7 @@ export type CompactionFaultPoint =
 interface SocketAttachment {
   sessionId: string;
   awarenessClientId: number | null;
+  awarenessClock: number | null;
   userId: string;
   role: BoardRole;
 }
@@ -107,18 +107,23 @@ async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
   return hex;
 }
 
-function readAwarenessClientIds(update: Uint8Array): number[] {
+interface AwarenessEntry {
+  clientId: number;
+  clock: number;
+}
+
+function readAwarenessEntries(update: Uint8Array): AwarenessEntry[] {
   try {
     const decoder = decoding.createDecoder(update);
     const count = decoding.readVarUint(decoder);
-    const ids: number[] = [];
+    const entries: AwarenessEntry[] = [];
     for (let i = 0; i < count; i++) {
       const clientId = decoding.readVarUint(decoder);
-      decoding.readVarUint(decoder);
+      const clock = decoding.readVarUint(decoder);
       decoding.readVarString(decoder);
-      ids.push(clientId);
+      entries.push({ clientId, clock });
     }
-    return ids;
+    return entries;
   } catch {
     return [];
   }
@@ -768,6 +773,7 @@ export class MirroBoardDO extends DurableObject<Env> {
     const attachment: SocketAttachment = {
       sessionId: crypto.randomUUID(),
       awarenessClientId: null,
+      awarenessClock: null,
       userId,
       role,
     };
@@ -795,6 +801,7 @@ export class MirroBoardDO extends DurableObject<Env> {
     const attachment = (ws.deserializeAttachment() as SocketAttachment | null) ?? {
       sessionId: crypto.randomUUID(),
       awarenessClientId: null,
+      awarenessClock: null,
       userId: 'anonymous',
       role: 'viewer' as BoardRole,
     };
@@ -829,11 +836,24 @@ export class MirroBoardDO extends DurableObject<Env> {
 
       if (messageType === WS_MESSAGE_AWARENESS) {
         const awarenessUpdate = decoding.readVarUint8Array(decoder);
-        const clientIds = readAwarenessClientIds(awarenessUpdate);
-        const firstClientId = clientIds[0];
-        if (firstClientId !== undefined && attachment.awarenessClientId !== firstClientId) {
-          attachment.awarenessClientId = firstClientId;
-          ws.serializeAttachment(attachment);
+        const entries = readAwarenessEntries(awarenessUpdate);
+        const primary = entries[0];
+        if (primary !== undefined) {
+          let dirty = false;
+          if (attachment.awarenessClientId === null) {
+            attachment.awarenessClientId = primary.clientId;
+            attachment.awarenessClock = primary.clock;
+            dirty = true;
+          } else {
+            const ownEntry = entries.find((e) => e.clientId === attachment.awarenessClientId);
+            if (ownEntry && ownEntry.clock > (attachment.awarenessClock ?? 0)) {
+              attachment.awarenessClock = ownEntry.clock;
+              dirty = true;
+            }
+          }
+          if (dirty) {
+            ws.serializeAttachment(attachment);
+          }
         }
 
         for (const client of this.ctx.getWebSockets()) {
@@ -882,14 +902,19 @@ export class MirroBoardDO extends DurableObject<Env> {
       return;
     }
 
-    const tempAwareness = new awarenessProtocol.Awareness(new Y.Doc());
-    tempAwareness.setLocalState(null);
+    // Encode a null-state awareness update at the socket's latest observed clock so
+    // y-protocols/awareness (`currClock === clock && state === null`) accepts the
+    // removal immediately while still rejecting stale non-null updates (`clock <= currClock`).
+    const updateEncoder = encoding.createEncoder();
+    encoding.writeVarUint(updateEncoder, 1);
+    encoding.writeVarUint(updateEncoder, attachment.awarenessClientId);
+    encoding.writeVarUint(updateEncoder, attachment.awarenessClock ?? 1);
+    encoding.writeVarString(updateEncoder, 'null');
+    const removalUpdate = encoding.toUint8Array(updateEncoder);
+
     const removalEncoder = encoding.createEncoder();
     encoding.writeVarUint(removalEncoder, WS_MESSAGE_AWARENESS);
-    encoding.writeVarUint8Array(
-      removalEncoder,
-      awarenessProtocol.encodeAwarenessUpdate(tempAwareness, [attachment.awarenessClientId]),
-    );
+    encoding.writeVarUint8Array(removalEncoder, removalUpdate);
     const payload = encoding.toUint8Array(removalEncoder);
 
     for (const client of this.ctx.getWebSockets()) {
@@ -902,6 +927,5 @@ export class MirroBoardDO extends DurableObject<Env> {
         // Ignore closed sockets.
       }
     }
-    tempAwareness.destroy();
   }
 }

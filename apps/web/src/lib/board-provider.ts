@@ -309,13 +309,9 @@ export class MirroBoardProvider {
       syncProtocol.writeSyncStep1(syncEncoder, this.doc);
       ws.send(encoding.toUint8Array(syncEncoder));
 
-      const awarenessEncoder = encoding.createEncoder();
-      encoding.writeVarUint(awarenessEncoder, WS_MESSAGE_AWARENESS);
-      encoding.writeVarUint8Array(
-        awarenessEncoder,
-        awarenessProtocol.encodeAwarenessUpdate(this.awareness, [this.doc.clientID]),
-      );
-      ws.send(encoding.toUint8Array(awarenessEncoder));
+      // Increment local awareness clock on connect/reconnect so peers immediately
+      // accept restored presence even after a disconnect removal at the prior clock.
+      this.awareness.setLocalState({ user: this.localUser });
     });
 
     ws.addEventListener('message', (event) => {
