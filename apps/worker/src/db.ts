@@ -1,4 +1,4 @@
-import type { BoardRole } from '@mirro/shared';
+import type { BoardMemberInfo, BoardRole, CommentRecord, NotificationRecord } from '@mirro/shared';
 import { generateOpaqueToken, sha256Hex, type AuthenticatedTokenContext } from './auth';
 
 interface TokenLookupRow {
@@ -480,4 +480,332 @@ export async function consumeWsTicket(
     displayName: row.display_name,
     role: row.role,
   };
+}
+
+// --- Phase 5: Comments, Mentions & Notifications ---
+
+interface CommentRow {
+  id: string;
+  board_id: string;
+  object_id: string;
+  author_id: string;
+  author_name: string;
+  parent_id: string | null;
+  body: string;
+  created_at: number;
+  updated_at: number;
+}
+
+interface NotificationRow {
+  id: string;
+  recipient_user_id: string;
+  board_id: string;
+  comment_id: string | null;
+  object_id: string | null;
+  type: string;
+  payload: string;
+  read_at: number | null;
+  created_at: number;
+}
+
+export function extractMentionIds(body: string, explicitIds?: string[]): string[] {
+  const ids = new Set<string>(explicitIds ?? []);
+  const pattern = /@\[[^\]]+\]\(([a-zA-Z0-9_-]{1,128})\)/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(body)) !== null) {
+    if (match[1]) {
+      ids.add(match[1]);
+    }
+  }
+  return Array.from(ids);
+}
+
+export async function listBoardMembers(
+  db: D1Database,
+  boardId: string,
+): Promise<BoardMemberInfo[]> {
+  const res = await db
+    .prepare(
+      `SELECT u.id, u.display_name, bm.role
+       FROM board_members bm
+       JOIN users u ON u.id = bm.user_id
+       WHERE bm.board_id = ?
+       UNION
+       SELECT u.id, u.display_name, wm.role
+       FROM boards b
+       JOIN workspace_members wm ON wm.workspace_id = b.workspace_id
+       JOIN users u ON u.id = wm.user_id
+       WHERE b.id = ?
+         AND NOT EXISTS (SELECT 1 FROM board_members bm2 WHERE bm2.board_id = b.id AND bm2.user_id = wm.user_id)
+       ORDER BY display_name ASC`,
+    )
+    .bind(boardId, boardId)
+    .all<{ id: string; display_name: string; role: BoardRole }>();
+
+  return res.results.map((r) => ({
+    id: r.id,
+    displayName: r.display_name,
+    role: r.role,
+  }));
+}
+
+export async function listObjectComments(
+  db: D1Database,
+  boardId: string,
+  objectId: string,
+): Promise<CommentRecord[]> {
+  const commentsRes = await db
+    .prepare(
+      `SELECT c.id, c.board_id, c.object_id, c.author_id, u.display_name AS author_name,
+              c.parent_id, c.body, c.created_at, c.updated_at
+       FROM comments c
+       JOIN users u ON u.id = c.author_id
+       WHERE c.board_id = ? AND c.object_id = ? AND c.deleted_at IS NULL
+       ORDER BY c.created_at ASC`,
+    )
+    .bind(boardId, objectId)
+    .all<CommentRow>();
+
+  if (commentsRes.results.length === 0) {
+    return [];
+  }
+
+  const mentionsRes = await db
+    .prepare(
+      `SELECT cm.comment_id, cm.mentioned_user_id
+       FROM comment_mentions cm
+       JOIN comments c ON c.id = cm.comment_id
+       WHERE c.board_id = ? AND c.object_id = ? AND c.deleted_at IS NULL`,
+    )
+    .bind(boardId, objectId)
+    .all<{ comment_id: string; mentioned_user_id: string }>();
+
+  const mentionMap = new Map<string, string[]>();
+  for (const m of mentionsRes.results) {
+    const list = mentionMap.get(m.comment_id) ?? [];
+    list.push(m.mentioned_user_id);
+    mentionMap.set(m.comment_id, list);
+  }
+
+  return commentsRes.results.map((c) => ({
+    id: c.id,
+    boardId: c.board_id,
+    objectId: c.object_id,
+    authorId: c.author_id,
+    authorName: c.author_name,
+    parentId: c.parent_id,
+    body: c.body,
+    mentionUserIds: mentionMap.get(c.id) ?? [],
+    createdAt: Number(c.created_at),
+    updatedAt: Number(c.updated_at),
+  }));
+}
+
+export async function getCommentById(
+  db: D1Database,
+  boardId: string,
+  commentId: string,
+): Promise<CommentRow | null> {
+  return db
+    .prepare(
+      `SELECT c.id, c.board_id, c.object_id, c.author_id, u.display_name AS author_name,
+              c.parent_id, c.body, c.created_at, c.updated_at
+       FROM comments c
+       JOIN users u ON u.id = c.author_id
+       WHERE c.id = ? AND c.board_id = ? AND c.deleted_at IS NULL`,
+    )
+    .bind(commentId, boardId)
+    .first<CommentRow>();
+}
+
+export async function createCommentWithMentions(
+  db: D1Database,
+  params: {
+    boardId: string;
+    objectId: string;
+    authorId: string;
+    authorName: string;
+    parentId: string | null;
+    body: string;
+    mentionUserIds: string[];
+  },
+): Promise<{ ok: true; comment: CommentRecord } | { ok: false; error: string }> {
+  const members = await listBoardMembers(db, params.boardId);
+  const memberIds = new Set(members.map((m) => m.id));
+
+  for (const targetId of params.mentionUserIds) {
+    if (!memberIds.has(targetId)) {
+      return { ok: false, error: 'Mention target is not an authorized member of this board' };
+    }
+  }
+
+  const commentId = crypto.randomUUID();
+  const now = Date.now();
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO comments (id, board_id, object_id, author_id, parent_id, body, created_at, updated_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      )
+      .bind(
+        commentId,
+        params.boardId,
+        params.objectId,
+        params.authorId,
+        params.parentId,
+        params.body,
+        now,
+        now,
+      ),
+  ];
+
+  const payloadJson = JSON.stringify({
+    authorName: params.authorName,
+    preview: params.body.slice(0, 120),
+  });
+
+  for (const targetId of params.mentionUserIds) {
+    statements.push(
+      db
+        .prepare(
+          'INSERT INTO comment_mentions (id, comment_id, mentioned_user_id, created_at) VALUES (?, ?, ?, ?)',
+        )
+        .bind(crypto.randomUUID(), commentId, targetId, now),
+    );
+    if (targetId !== params.authorId) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_user_id, board_id, comment_id, object_id, type, payload, read_at, created_at)
+             VALUES (?, ?, ?, ?, ?, 'mention', ?, NULL, ?)`,
+          )
+          .bind(
+            crypto.randomUUID(),
+            targetId,
+            params.boardId,
+            commentId,
+            params.objectId,
+            payloadJson,
+            now,
+          ),
+      );
+    }
+  }
+
+  await db.batch(statements);
+
+  return {
+    ok: true,
+    comment: {
+      id: commentId,
+      boardId: params.boardId,
+      objectId: params.objectId,
+      authorId: params.authorId,
+      authorName: params.authorName,
+      parentId: params.parentId,
+      body: params.body,
+      mentionUserIds: params.mentionUserIds,
+      createdAt: now,
+      updatedAt: now,
+    },
+  };
+}
+
+export async function updateCommentBody(
+  db: D1Database,
+  boardId: string,
+  commentId: string,
+  body: string,
+): Promise<boolean> {
+  const res = await db
+    .prepare(
+      'UPDATE comments SET body = ?, updated_at = ? WHERE id = ? AND board_id = ? AND deleted_at IS NULL',
+    )
+    .bind(body, Date.now(), commentId, boardId)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function softDeleteComment(
+  db: D1Database,
+  boardId: string,
+  commentId: string,
+): Promise<boolean> {
+  const res = await db
+    .prepare(
+      'UPDATE comments SET deleted_at = ?, updated_at = ? WHERE id = ? AND board_id = ? AND deleted_at IS NULL',
+    )
+    .bind(Date.now(), Date.now(), commentId, boardId)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function listNotificationsForUser(
+  db: D1Database,
+  userId: string,
+): Promise<{ notifications: NotificationRecord[]; unreadCount: number }> {
+  const res = await db
+    .prepare(
+      `SELECT id, recipient_user_id, board_id, comment_id, object_id, type, payload, read_at, created_at
+       FROM notifications
+       WHERE recipient_user_id = ?
+       ORDER BY created_at DESC
+       LIMIT 50`,
+    )
+    .bind(userId)
+    .all<NotificationRow>();
+
+  let unreadCount = 0;
+  const notifications: NotificationRecord[] = res.results.map((r) => {
+    if (r.read_at === null) {
+      unreadCount += 1;
+    }
+    let parsedPayload = { authorName: 'Collaborator', preview: '' };
+    try {
+      parsedPayload = JSON.parse(r.payload) as { authorName: string; preview: string };
+    } catch {
+      // Fallback
+    }
+    return {
+      id: r.id,
+      recipientUserId: r.recipient_user_id,
+      boardId: r.board_id,
+      commentId: r.comment_id,
+      objectId: r.object_id,
+      type: r.type,
+      payload: parsedPayload,
+      readAt: r.read_at !== null ? Number(r.read_at) : null,
+      createdAt: Number(r.created_at),
+    };
+  });
+
+  return { notifications, unreadCount };
+}
+
+export async function markNotificationRead(
+  db: D1Database,
+  userId: string,
+  notificationId: string,
+): Promise<boolean> {
+  const res = await db
+    .prepare(
+      'UPDATE notifications SET read_at = ? WHERE id = ? AND recipient_user_id = ? AND read_at IS NULL',
+    )
+    .bind(Date.now(), notificationId, userId)
+    .run();
+  if ((res.meta.changes ?? 0) > 0) {
+    return true;
+  }
+  const exists = await db
+    .prepare('SELECT id FROM notifications WHERE id = ? AND recipient_user_id = ?')
+    .bind(notificationId, userId)
+    .first<{ id: string }>();
+  return Boolean(exists);
+}
+
+export async function markAllNotificationsRead(db: D1Database, userId: string): Promise<void> {
+  await db
+    .prepare('UPDATE notifications SET read_at = ? WHERE recipient_user_id = ? AND read_at IS NULL')
+    .bind(Date.now(), userId)
+    .run();
 }

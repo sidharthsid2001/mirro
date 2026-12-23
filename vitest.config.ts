@@ -37,6 +37,7 @@ export default defineConfig({
             'tests/board-do.test.ts',
             'tests/auth-eval.test.ts',
             'tests/persistence-history.test.ts',
+            'tests/comments-notifications.test.ts',
           ],
         },
       },

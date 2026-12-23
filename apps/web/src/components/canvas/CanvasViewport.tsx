@@ -29,6 +29,7 @@ interface CanvasViewportProps {
   objects: CanvasObject[];
   collaborators: CollaboratorPresence[];
   undoState: UndoState;
+  onSelectionChange?: (ids: string[]) => void;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -62,6 +63,7 @@ export function CanvasViewport({
   objects,
   collaborators,
   undoState,
+  onSelectionChange,
 }: CanvasViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
@@ -99,10 +101,11 @@ export function CanvasViewport({
     return () => observer.disconnect();
   }, []);
 
-  // Sync local selection to Awareness
+  // Sync local selection to Awareness and parent shell
   useEffect(() => {
     provider.setLocalSelection(selectedIds);
-  }, [provider, selectedIds]);
+    onSelectionChange?.(selectedIds);
+  }, [provider, selectedIds, onSelectionChange]);
 
   // Prune deleted IDs from selection
   useEffect(() => {

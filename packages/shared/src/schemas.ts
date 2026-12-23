@@ -137,6 +137,56 @@ export const PersistenceDiagnosticsSchema = z.object({
 });
 export type PersistenceDiagnostics = z.infer<typeof PersistenceDiagnosticsSchema>;
 
+// --- Phase 5: Comments, Mentions & Notifications ---
+
+export const BoardMemberInfoSchema = z.object({
+  id: z.string().min(1),
+  displayName: z.string().min(1),
+  role: BoardRoleSchema,
+});
+export type BoardMemberInfo = z.infer<typeof BoardMemberInfoSchema>;
+
+export const CreateCommentInputSchema = z.object({
+  body: z.string().trim().min(1).max(2000),
+  mentionUserIds: z.array(z.string().min(1).max(128)).max(20).optional(),
+});
+export type CreateCommentInput = z.infer<typeof CreateCommentInputSchema>;
+
+export const UpdateCommentInputSchema = z.object({
+  body: z.string().trim().min(1).max(2000),
+});
+export type UpdateCommentInput = z.infer<typeof UpdateCommentInputSchema>;
+
+export const CommentRecordSchema = z.object({
+  id: z.string().min(1),
+  boardId: z.string().min(1),
+  objectId: z.string().min(1),
+  authorId: z.string().min(1),
+  authorName: z.string().min(1),
+  parentId: z.string().nullable(),
+  body: z.string(),
+  mentionUserIds: z.array(z.string()),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type CommentRecord = z.infer<typeof CommentRecordSchema>;
+
+export const NotificationRecordSchema = z.object({
+  id: z.string().min(1),
+  recipientUserId: z.string().min(1),
+  boardId: z.string().min(1),
+  commentId: z.string().nullable(),
+  objectId: z.string().nullable(),
+  type: z.string().min(1),
+  payload: z.object({
+    authorName: z.string(),
+    preview: z.string(),
+  }),
+  readAt: z.number().int().nonnegative().nullable(),
+  createdAt: z.number().int().nonnegative(),
+});
+export type NotificationRecord = z.infer<typeof NotificationRecordSchema>;
+
 /**
  * Exact response contract for POST /api/eval/session.
  */

@@ -406,3 +406,73 @@ body,
   font-size: 0.8rem;
   color: #15803d;
 }
+
+.comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.comment-form textarea,
+.comment-form input,
+.comment-form select {
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 0.82rem;
+  font-family: inherit;
+}
+
+.comment-form-row {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.comment-body {
+  font-size: 0.84rem;
+  color: #0f172a;
+  white-space: pre-wrap;
+}
+
+.reply-list {
+  list-style: none;
+  margin: 0.25rem 0 0;
+  padding: 0.35rem 0 0 0.6rem;
+  border-left: 2px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.reply-item {
+  font-size: 0.78rem;
+  color: #334155;
+}
+
+.notifications-wrapper {
+  position: relative;
+}
+
+.notifications-dropdown {
+  position: absolute;
+  top: calc(100% + 0.4rem);
+  right: 0;
+  width: 300px;
+  max-height: 380px;
+  overflow-y: auto;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  padding: 0.75rem;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.notif-unread {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}

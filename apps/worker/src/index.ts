@@ -4,9 +4,11 @@ import {
   AuthSessionInputSchema,
   BoardIdSchema,
   CreateBoardInputSchema,
+  CreateCommentInputSchema,
   CreateShareLinkInputSchema,
   CreateWorkspaceInputSchema,
   RedeemShareLinkInputSchema,
+  UpdateCommentInputSchema,
   canPerformBoardAction,
   type BoardAction,
   type BoardRole,
@@ -16,18 +18,28 @@ import { extractBearerToken, type AuthenticatedTokenContext } from './auth';
 import {
   consumeWsTicket,
   createBoardInWorkspace,
+  createCommentWithMentions,
   createEvaluationSession,
   createShareLink,
   createUserWithSessionToken,
   createWorkspace,
+  extractMentionIds,
+  getCommentById,
   getWorkspaceMemberRole,
   issueWsTicket,
+  listBoardMembers,
   listBoardsInWorkspace,
+  listNotificationsForUser,
+  listObjectComments,
   listWorkspacesForUser,
+  markAllNotificationsRead,
+  markNotificationRead,
   redeemShareLink,
   resolveAccessToken,
   resolveBoardRole,
   revokeShareLink,
+  softDeleteComment,
+  updateCommentBody,
 } from './db';
 import { MirroBoardDO } from './board-do';
 
@@ -267,6 +279,189 @@ app.get('/api/boards/:boardId/diagnostics', async (c) => {
       headers: { 'x-mirro-internal': '1' },
     }),
   );
+});
+
+// --- Comments, Mentions & Notifications (Phase 5) ---
+
+async function boardHasObject(env: Env, boardId: string, objectId: string): Promise<boolean> {
+  const stub = getBoardStub(env, boardId);
+  const res = await stub.fetch(
+    new Request('https://internal.do/internal/objects', {
+      method: 'GET',
+      headers: { 'x-mirro-internal': '1' },
+    }),
+  );
+  if (!res.ok) {
+    return false;
+  }
+  const data = (await res.json()) as { objects: Array<{ id: string }> };
+  return data.objects.some((o) => o.id === objectId);
+}
+
+app.get('/api/boards/:boardId/members', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'read');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const members = await listBoardMembers(c.env.DB, authorized.boardId);
+  return c.json({ members });
+});
+
+app.get('/api/boards/:boardId/objects/:objectId/comments', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'read');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const objectId = c.req.param('objectId');
+  if (!objectId || objectId.length > 128) {
+    return c.json({ error: 'Invalid object ID' }, 400);
+  }
+  const comments = await listObjectComments(c.env.DB, authorized.boardId, objectId);
+  return c.json({ comments });
+});
+
+app.post('/api/boards/:boardId/objects/:objectId/comments', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'comment');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const objectId = c.req.param('objectId');
+  if (!objectId || objectId.length > 128) {
+    return c.json({ error: 'Invalid object ID' }, 400);
+  }
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = CreateCommentInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid comment payload' }, 400);
+  }
+
+  const exists = await boardHasObject(c.env, authorized.boardId, objectId);
+  if (!exists) {
+    return c.json({ error: 'Board object not found' }, 404);
+  }
+
+  const mentionUserIds = extractMentionIds(parsed.data.body, parsed.data.mentionUserIds);
+  const created = await createCommentWithMentions(c.env.DB, {
+    boardId: authorized.boardId,
+    objectId,
+    authorId: authorized.auth.userId,
+    authorName: authorized.auth.displayName,
+    parentId: null,
+    body: parsed.data.body,
+    mentionUserIds,
+  });
+
+  if (!created.ok) {
+    return c.json({ error: created.error }, 400);
+  }
+  return c.json({ comment: created.comment }, 201);
+});
+
+app.post('/api/boards/:boardId/comments/:commentId/replies', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'comment');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const commentId = c.req.param('commentId');
+  const parent = await getCommentById(c.env.DB, authorized.boardId, commentId);
+  if (!parent) {
+    return c.json({ error: 'Parent comment not found' }, 404);
+  }
+
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = CreateCommentInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid reply payload' }, 400);
+  }
+
+  const mentionUserIds = extractMentionIds(parsed.data.body, parsed.data.mentionUserIds);
+  const created = await createCommentWithMentions(c.env.DB, {
+    boardId: authorized.boardId,
+    objectId: parent.object_id,
+    authorId: authorized.auth.userId,
+    authorName: authorized.auth.displayName,
+    parentId: parent.id,
+    body: parsed.data.body,
+    mentionUserIds,
+  });
+
+  if (!created.ok) {
+    return c.json({ error: created.error }, 400);
+  }
+  return c.json({ comment: created.comment }, 201);
+});
+
+app.patch('/api/boards/:boardId/comments/:commentId', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'comment');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const comment = await getCommentById(c.env.DB, authorized.boardId, c.req.param('commentId'));
+  if (!comment) {
+    return c.json({ error: 'Comment not found' }, 404);
+  }
+  if (comment.author_id !== authorized.auth.userId && authorized.role !== 'owner') {
+    return c.json(
+      { error: 'Forbidden: only the author or board owner may edit this comment' },
+      403,
+    );
+  }
+  const body: unknown = await c.req.json().catch(() => null);
+  const parsed = UpdateCommentInputSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid comment update payload' }, 400);
+  }
+  await updateCommentBody(c.env.DB, authorized.boardId, comment.id, parsed.data.body);
+  return c.json({ ok: true });
+});
+
+app.delete('/api/boards/:boardId/comments/:commentId', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'comment');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const comment = await getCommentById(c.env.DB, authorized.boardId, c.req.param('commentId'));
+  if (!comment) {
+    return c.json({ error: 'Comment not found' }, 404);
+  }
+  if (comment.author_id !== authorized.auth.userId && authorized.role !== 'owner') {
+    return c.json(
+      { error: 'Forbidden: only the author or board owner may delete this comment' },
+      403,
+    );
+  }
+  await softDeleteComment(c.env.DB, authorized.boardId, comment.id);
+  return c.json({ ok: true });
+});
+
+app.get('/api/notifications', async (c) => {
+  const auth = await authenticateRequest(c);
+  if (auth instanceof Response) {
+    return auth;
+  }
+  const data = await listNotificationsForUser(c.env.DB, auth.userId);
+  return c.json(data);
+});
+
+app.post('/api/notifications/:notificationId/read', async (c) => {
+  const auth = await authenticateRequest(c);
+  if (auth instanceof Response) {
+    return auth;
+  }
+  const ok = await markNotificationRead(c.env.DB, auth.userId, c.req.param('notificationId'));
+  if (!ok) {
+    return c.json({ error: 'Notification not found' }, 404);
+  }
+  return c.json({ ok: true });
+});
+
+app.post('/api/notifications/read-all', async (c) => {
+  const auth = await authenticateRequest(c);
+  if (auth instanceof Response) {
+    return auth;
+  }
+  await markAllNotificationsRead(c.env.DB, auth.userId);
+  return c.json({ ok: true });
 });
 
 // --- Auth, Workspaces, Boards & Share Links ---

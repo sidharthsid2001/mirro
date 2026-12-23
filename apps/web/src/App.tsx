@@ -15,6 +15,8 @@ import {
 import { getObjectsMap, readCanvasObjects } from './lib/board-store';
 import { CanvasViewport } from './components/canvas/CanvasViewport';
 import { HistoryPanel } from './components/HistoryPanel';
+import { CommentsPanel } from './components/CommentsPanel';
+import { NotificationsMenu } from './components/NotificationsMenu';
 
 const COLLABORATOR_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#9333ea', '#ea580c', '#0d9488'];
 
@@ -71,7 +73,8 @@ export function App() {
   const [objects, setObjects] = useState<CanvasObject[]>([]);
   const [undoState, setUndoState] = useState<UndoState>({ canUndo: false, canRedo: false });
   const [provider, setProvider] = useState<MirroBoardProvider | null>(null);
-  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
+  const [rightPanel, setRightPanel] = useState<'none' | 'history' | 'comments'>('none');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   useEffect(() => {
     const nextProvider = new MirroBoardProvider(boardId, localUserRef.current, authToken || null);
@@ -211,14 +214,32 @@ export function App() {
           <span className="pill pill-neutral" title="IndexedDB offline persistence">
             {idbSynced ? 'IndexedDB synced' : 'Loading local cache...'}
           </span>
+          <NotificationsMenu
+            authToken={authToken}
+            onNavigateToObject={(targetBoardId, _objectId) => {
+              if (targetBoardId !== boardId) {
+                setBoardInput(targetBoardId);
+                setBoardId(targetBoardId);
+              }
+              setRightPanel('comments');
+            }}
+          />
           <button type="button" className="btn-secondary" onClick={handleToggleOffline}>
             {manualOffline ? 'Reconnect' : 'Go Offline'}
           </button>
           <button
             type="button"
             className="btn-secondary"
-            onClick={() => setHistoryOpen((prev) => !prev)}
-            aria-expanded={historyOpen}
+            onClick={() => setRightPanel((prev) => (prev === 'comments' ? 'none' : 'comments'))}
+            aria-expanded={rightPanel === 'comments'}
+          >
+            Comments
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setRightPanel((prev) => (prev === 'history' ? 'none' : 'history'))}
+            aria-expanded={rightPanel === 'history'}
           >
             History
           </button>
@@ -232,14 +253,24 @@ export function App() {
             objects={objects}
             collaborators={collaborators}
             undoState={undoState}
+            onSelectionChange={setSelectedIds}
           />
         )}
-        {historyOpen && (
+        {rightPanel === 'history' && (
           <HistoryPanel
             boardId={boardId}
             authToken={authToken}
             role={role}
-            onClose={() => setHistoryOpen(false)}
+            onClose={() => setRightPanel('none')}
+          />
+        )}
+        {rightPanel === 'comments' && (
+          <CommentsPanel
+            boardId={boardId}
+            authToken={authToken}
+            role={role}
+            selectedObjectId={selectedIds[0] ?? null}
+            onClose={() => setRightPanel('none')}
           />
         )}
       </div>
