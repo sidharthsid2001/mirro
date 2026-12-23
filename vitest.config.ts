@@ -26,6 +26,7 @@ export default defineConfig({
               bindings: {
                 TEST_MIGRATIONS: migrations,
                 ENABLE_EVAL_API: 'true',
+                AI_PROVIDER: 'stub',
               },
             },
           }),

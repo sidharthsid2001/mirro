@@ -56,6 +56,7 @@ export interface Env {
   ENABLE_EVAL_API?: string;
   ALLOW_ANON_DEV_WS?: string;
   AI_PROVIDER?: string;
+  AI_MODEL?: string;
   GEMINI_API_KEY?: string;
   BOARD_DO: DurableObjectNamespace<MirroBoardDO>;
   DB: D1Database;
@@ -537,7 +538,14 @@ app.post('/api/boards/:boardId/ai/jobs', async (c) => {
     }
   }
 
-  const provider = resolveAiProvider(c.env);
+  let provider;
+  try {
+    provider = resolveAiProvider(c.env);
+  } catch (err) {
+    const code = err instanceof AiProviderError ? err.code : 'AI_CONFIGURATION_ERROR';
+    const message = err instanceof Error ? err.message : 'AI provider configuration error';
+    return c.json({ error: message, code }, 503);
+  }
   const jobId = crypto.randomUUID();
   const job = await createAiJobRow(c.env.DB, {
     id: jobId,
