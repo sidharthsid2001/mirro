@@ -1,4 +1,12 @@
-import type { BoardMemberInfo, BoardRole, CommentRecord, NotificationRecord } from '@mirro/shared';
+import type {
+  AiJobRecord,
+  AiJobStatus,
+  AiJobType,
+  BoardMemberInfo,
+  BoardRole,
+  CommentRecord,
+  NotificationRecord,
+} from '@mirro/shared';
 import { generateOpaqueToken, sha256Hex, type AuthenticatedTokenContext } from './auth';
 
 interface TokenLookupRow {
@@ -808,4 +816,177 @@ export async function markAllNotificationsRead(db: D1Database, userId: string): 
     .prepare('UPDATE notifications SET read_at = ? WHERE recipient_user_id = ? AND read_at IS NULL')
     .bind(Date.now(), userId)
     .run();
+}
+
+// --- Phase 6: AI Facilitator Jobs ---
+
+interface AiJobRow {
+  id: string;
+  board_id: string;
+  requested_by: string;
+  type: AiJobType;
+  status: AiJobStatus;
+  progress: number;
+  provider_mode: 'gemini' | 'stub';
+  model_name: string;
+  input_snapshot_hash: string;
+  error_code: string | null;
+  error_message: string | null;
+  result_payload: string | null;
+  applied_at: number | null;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
+
+function toAiJobRecord(row: AiJobRow): AiJobRecord {
+  let resultPayload: AiJobRecord['resultPayload'] = null;
+  if (row.result_payload) {
+    try {
+      resultPayload = JSON.parse(row.result_payload) as AiJobRecord['resultPayload'];
+    } catch {
+      resultPayload = null;
+    }
+  }
+  return {
+    id: row.id,
+    boardId: row.board_id,
+    requestedBy: row.requested_by,
+    type: row.type,
+    status: row.status,
+    progress: Number(row.progress),
+    providerMode: row.provider_mode,
+    modelName: row.model_name,
+    inputSnapshotHash: row.input_snapshot_hash,
+    errorCode: row.error_code,
+    errorMessage: row.error_message,
+    resultPayload,
+    appliedAt: row.applied_at !== null ? Number(row.applied_at) : null,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    completedAt: row.completed_at !== null ? Number(row.completed_at) : null,
+  };
+}
+
+export async function countRecentAiJobs(
+  db: D1Database,
+  boardId: string,
+  sinceMs: number,
+): Promise<number> {
+  const row = await db
+    .prepare('SELECT COUNT(*) AS cnt FROM ai_jobs WHERE board_id = ? AND created_at >= ?')
+    .bind(boardId, sinceMs)
+    .first<{ cnt: number }>();
+  return Number(row?.cnt ?? 0);
+}
+
+export async function createAiJobRow(
+  db: D1Database,
+  params: {
+    id: string;
+    boardId: string;
+    requestedBy: string;
+    type: AiJobType;
+    providerMode: 'gemini' | 'stub';
+    modelName: string;
+    inputSnapshotHash: string;
+  },
+): Promise<AiJobRecord> {
+  const now = Date.now();
+  await db
+    .prepare(
+      `INSERT INTO ai_jobs
+        (id, board_id, requested_by, type, status, progress, provider_mode, model_name, input_snapshot_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'queued', 10, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      params.id,
+      params.boardId,
+      params.requestedBy,
+      params.type,
+      params.providerMode,
+      params.modelName,
+      params.inputSnapshotHash,
+      now,
+      now,
+    )
+    .run();
+
+  return {
+    id: params.id,
+    boardId: params.boardId,
+    requestedBy: params.requestedBy,
+    type: params.type,
+    status: 'queued',
+    progress: 10,
+    providerMode: params.providerMode,
+    modelName: params.modelName,
+    inputSnapshotHash: params.inputSnapshotHash,
+    errorCode: null,
+    errorMessage: null,
+    resultPayload: null,
+    appliedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  };
+}
+
+export async function updateAiJobProgress(
+  db: D1Database,
+  jobId: string,
+  status: AiJobStatus,
+  progress: number,
+  extra?: {
+    resultPayload?: unknown;
+    errorCode?: string;
+    errorMessage?: string;
+  },
+): Promise<void> {
+  const now = Date.now();
+  const completedAt = status === 'completed' || status === 'failed' ? now : null;
+  await db
+    .prepare(
+      `UPDATE ai_jobs
+       SET status = ?, progress = ?, result_payload = ?, error_code = ?, error_message = ?, updated_at = ?, completed_at = ?
+       WHERE id = ?`,
+    )
+    .bind(
+      status,
+      progress,
+      extra?.resultPayload !== undefined ? JSON.stringify(extra.resultPayload) : null,
+      extra?.errorCode ?? null,
+      extra?.errorMessage ?? null,
+      now,
+      completedAt,
+      jobId,
+    )
+    .run();
+}
+
+export async function getAiJobById(
+  db: D1Database,
+  boardId: string,
+  jobId: string,
+): Promise<AiJobRecord | null> {
+  const row = await db
+    .prepare('SELECT * FROM ai_jobs WHERE id = ? AND board_id = ?')
+    .bind(jobId, boardId)
+    .first<AiJobRow>();
+  return row ? toAiJobRecord(row) : null;
+}
+
+export async function markAiJobApplied(
+  db: D1Database,
+  boardId: string,
+  jobId: string,
+): Promise<boolean> {
+  const now = Date.now();
+  const res = await db
+    .prepare(
+      `UPDATE ai_jobs SET applied_at = ?, updated_at = ? WHERE id = ? AND board_id = ? AND status = 'completed' AND applied_at IS NULL`,
+    )
+    .bind(now, now, jobId, boardId)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
 }

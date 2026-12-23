@@ -187,6 +187,107 @@ export const NotificationRecordSchema = z.object({
 });
 export type NotificationRecord = z.infer<typeof NotificationRecordSchema>;
 
+// --- Phase 6: AI Facilitator ---
+
+export const AiJobTypeSchema = z.enum(['cluster', 'diagram', 'summary']);
+export type AiJobType = z.infer<typeof AiJobTypeSchema>;
+
+export const AiJobStatusSchema = z.enum(['queued', 'processing', 'completed', 'failed']);
+export type AiJobStatus = z.infer<typeof AiJobStatusSchema>;
+
+export const CreateAiJobInputSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('cluster'),
+    objectIds: z.array(z.string().min(1).max(128)).min(2).max(50),
+  }),
+  z.object({
+    type: z.literal('diagram'),
+    prompt: z.string().trim().min(3).max(500),
+  }),
+  z.object({
+    type: z.literal('summary'),
+  }),
+]);
+export type CreateAiJobInput = z.infer<typeof CreateAiJobInputSchema>;
+
+export const AiClusterOutputSchema = z.object({
+  schemaVersion: z.literal(1),
+  clusters: z
+    .array(
+      z.object({
+        title: z.string().trim().min(1).max(80),
+        noteIds: z.array(z.string().min(1).max(128)).min(1).max(50),
+      }),
+    )
+    .min(1)
+    .max(12),
+});
+export type AiClusterOutput = z.infer<typeof AiClusterOutputSchema>;
+
+export const AiDiagramOutputSchema = z.object({
+  schemaVersion: z.literal(1),
+  nodes: z
+    .array(
+      z.object({
+        key: z.string().trim().min(1).max(40),
+        type: z.enum(['rect', 'ellipse', 'text']),
+        label: z.string().trim().min(1).max(120),
+        col: z.number().int().min(0).max(8),
+        row: z.number().int().min(0).max(8),
+      }),
+    )
+    .min(1)
+    .max(20),
+  edges: z
+    .array(
+      z.object({
+        from: z.string().trim().min(1).max(40),
+        to: z.string().trim().min(1).max(40),
+        label: z.string().trim().max(60).optional(),
+      }),
+    )
+    .max(30),
+});
+export type AiDiagramOutput = z.infer<typeof AiDiagramOutputSchema>;
+
+export const AiSummaryOutputSchema = z.object({
+  schemaVersion: z.literal(1),
+  summary: z.string().trim().min(1).max(1000),
+  themes: z.array(z.string().trim().min(1).max(120)).max(10),
+  decisions: z.array(z.string().trim().min(1).max(200)).max(10),
+  actionItems: z
+    .array(
+      z.object({
+        text: z.string().trim().min(1).max(200),
+        owner: z.string().trim().max(60).nullable(),
+      }),
+    )
+    .max(15),
+});
+export type AiSummaryOutput = z.infer<typeof AiSummaryOutputSchema>;
+
+export const AiJobRecordSchema = z.object({
+  id: z.string().min(1),
+  boardId: z.string().min(1),
+  requestedBy: z.string().min(1),
+  type: AiJobTypeSchema,
+  status: AiJobStatusSchema,
+  progress: z.number().int().min(0).max(100),
+  providerMode: z.enum(['gemini', 'stub']),
+  modelName: z.string().min(1),
+  inputSnapshotHash: z.string().min(1),
+  errorCode: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  resultPayload: z
+    .union([AiClusterOutputSchema, AiDiagramOutputSchema, AiSummaryOutputSchema])
+    .nullable(),
+  appliedAt: z.number().int().nonnegative().nullable(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+  completedAt: z.number().int().nonnegative().nullable(),
+});
+export type AiJobRecord = z.infer<typeof AiJobRecordSchema>;
+
 /**
  * Exact response contract for POST /api/eval/session.
  */

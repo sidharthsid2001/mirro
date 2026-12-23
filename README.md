@@ -67,6 +67,15 @@ Run the React + Vite frontend (`http://localhost:5173/`):
 npm.cmd run dev:web
 ```
 
+### Local D1 migrations
+
+Before running the Worker locally for the first time (or after pulling new SQL migrations), apply D1 migrations in `apps/worker`:
+
+```powershell
+Set-Location C:\Projects\mirro\apps\worker
+npx.cmd wrangler d1 migrations apply mirro-db --local
+```
+
 ### Testing realtime collaboration locally
 
 1. Start both `npm.cmd run dev:worker` and `npm.cmd run dev:web` in separate terminals.
@@ -87,7 +96,7 @@ npm.cmd run build
 
 ## Environment variables
 
-See [.env.example](./.env.example) for placeholder variable names (`ENVIRONMENT`, `ENABLE_EVAL_API`, `VITE_API_BASE_URL`, `AI_PROVIDER`, `AI_API_KEY`). Never commit real API keys, tokens, or secrets. Local Worker secrets belong in `apps/worker/.dev.vars` (gitignored).
+See [.env.example](./.env.example) for placeholder variable names (`ENVIRONMENT`, `ENABLE_EVAL_API`, `VITE_API_BASE_URL`, `AI_PROVIDER`, `AI_MODEL`, `GEMINI_API_KEY`). Never commit real API keys, tokens, or secrets. Local Worker secrets belong in `apps/worker/.dev.vars` (gitignored). When `GEMINI_API_KEY` is not configured, the AI facilitator runs in deterministic `stub` mode (`providerMode: "stub"`).
 
 ## Test accounts
 

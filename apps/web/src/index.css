@@ -476,3 +476,23 @@ body,
   border-color: #93c5fd;
   background: #eff6ff;
 }
+
+.ai-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.ai-preview {
+  font-size: 0.8rem;
+  color: #1e293b;
+}
+
+.ai-preview ul {
+  margin: 0.25rem 0;
+  padding-left: 1.1rem;
+}
+
+.ai-preview p {
+  margin: 0.25rem 0;
+}

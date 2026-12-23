@@ -2,6 +2,9 @@ import * as Y from 'yjs';
 import {
   CanvasObjectSchema,
   StickyNoteSchema,
+  type AiClusterOutput,
+  type AiDiagramOutput,
+  type AiSummaryOutput,
   type BoardObjectType,
   type CanvasObject,
   type Point,
@@ -536,4 +539,171 @@ export function replaceCanvasObjects(
       objectsMap.set(obj.id, objMap);
     }
   }, origin);
+}
+
+/**
+ * Applies a validated AI cluster, diagram, or summary proposal to `doc`
+ * inside a single Yjs transaction with the specified origin (e.g. LOCAL_EDIT_ORIGIN)
+ * so all resulting objects are editable, synchronized, and undoable as one unit.
+ */
+export function applyAiProposalToDoc(
+  doc: Y.Doc,
+  proposal:
+    | { type: 'cluster'; result: AiClusterOutput }
+    | { type: 'diagram'; result: AiDiagramOutput }
+    | { type: 'summary'; result: AiSummaryOutput },
+  origin: unknown = LOCAL_EDIT_ORIGIN,
+): string[] {
+  const createdIds: string[] = [];
+
+  doc.transact(() => {
+    const existing = readCanvasObjects(doc);
+    let baseY = 80;
+    for (const obj of existing) {
+      baseY = Math.max(baseY, obj.y + obj.h + 80);
+    }
+
+    if (proposal.type === 'cluster') {
+      const objectsMap = getObjectsMap(doc);
+      proposal.result.clusters.forEach((cluster, idx) => {
+        const frameW = Math.max(460, cluster.noteIds.length * 230 + 40);
+        const frameH = 260;
+        const frameX = 80 + (idx % 2) * (frameW + 60);
+        const frameY = baseY + Math.floor(idx / 2) * (frameH + 80);
+
+        const frame = createCanvasObject(
+          doc,
+          {
+            type: 'frame',
+            title: cluster.title,
+            x: frameX,
+            y: frameY,
+            w: frameW,
+            h: frameH,
+          },
+          origin,
+        );
+        createdIds.push(frame.id);
+
+        cluster.noteIds.forEach((noteId, nIdx) => {
+          const noteMap = objectsMap.get(noteId);
+          if (noteMap instanceof Y.Map) {
+            noteMap.set('x', frameX + 24 + nIdx * 230);
+            noteMap.set('y', frameY + 48);
+            noteMap.set('updatedAt', Date.now());
+          }
+        });
+      });
+      return;
+    }
+
+    if (proposal.type === 'diagram') {
+      const nodeMap = new Map<string, CanvasObject>();
+      for (const node of proposal.result.nodes) {
+        const x = 100 + node.col * 240;
+        const y = baseY + node.row * 160;
+        const created = createCanvasObject(
+          doc,
+          {
+            type: node.type,
+            x,
+            y,
+            w: node.type === 'text' ? 200 : 180,
+            h: node.type === 'text' ? 48 : 100,
+            text: node.label,
+          },
+          origin,
+        );
+        nodeMap.set(node.key, created);
+        createdIds.push(created.id);
+      }
+
+      for (const edge of proposal.result.edges) {
+        const fromObj = nodeMap.get(edge.from);
+        const toObj = nodeMap.get(edge.to);
+        if (!fromObj || !toObj) {
+          continue;
+        }
+        const fromPt = clipPointToObjectEdge(computeObjectCenter(toObj), fromObj);
+        const toPt = clipPointToObjectEdge(computeObjectCenter(fromObj), toObj);
+        const conn = createCanvasObject(
+          doc,
+          {
+            type: 'connector',
+            startPoint: fromPt,
+            endPoint: toPt,
+            startObjectId: fromObj.id,
+            endObjectId: toObj.id,
+            text: edge.label ?? '',
+          },
+          origin,
+        );
+        createdIds.push(conn.id);
+      }
+      return;
+    }
+
+    if (proposal.type === 'summary') {
+      const frame = createCanvasObject(
+        doc,
+        {
+          type: 'frame',
+          title: 'Board Summary & Action Items',
+          x: 80,
+          y: baseY,
+          w: 720,
+          h: 340,
+        },
+        origin,
+      );
+      createdIds.push(frame.id);
+
+      const summaryNote = createCanvasObject(
+        doc,
+        {
+          type: 'sticky',
+          x: 110,
+          y: baseY + 40,
+          w: 310,
+          h: 220,
+          color: '#bfdbfe',
+          text: [
+            proposal.result.summary,
+            proposal.result.themes.length > 0 ? `Themes: ${proposal.result.themes.join(', ')}` : '',
+            proposal.result.decisions.length > 0
+              ? `Decisions: ${proposal.result.decisions.join('; ')}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        },
+        origin,
+      );
+      createdIds.push(summaryNote.id);
+
+      const actionsText =
+        proposal.result.actionItems.length > 0
+          ? proposal.result.actionItems
+              .map((a, i) => `${i + 1}. ${a.text}${a.owner ? ` (@${a.owner})` : ''}`)
+              .join('\n')
+          : 'No explicit action items identified.';
+
+      const actionsNote = createCanvasObject(
+        doc,
+        {
+          type: 'sticky',
+          x: 450,
+          y: baseY + 40,
+          w: 310,
+          h: 220,
+          color: '#bbf7d0',
+          text: `Action Items:\n${actionsText}`,
+        },
+        origin,
+      );
+      createdIds.push(actionsNote.id);
+    }
+  }, origin);
+
+  return createdIds;
 }

@@ -5,6 +5,7 @@
 ## 1. Goals and constraints
 
 Mirro is a collaborative whiteboard with:
+
 - Multiple users editing the same board concurrently.
 - Conflict-free merging of concurrent and offline edits.
 - Persistent board state and recoverable history.
@@ -32,14 +33,14 @@ flowchart LR
 
 ### Components
 
-| Component | Proposed responsibility |
-|---|---|
-| Web client | Canvas rendering, interactions, presence UI, offline cache, and user-facing undo/redo |
-| Worker API | Authentication, authorization, workspace/board CRUD, comments, evaluation routes, and AI job endpoints |
-| Durable Object per board | Board-level realtime coordination, WebSocket sessions, Yjs document lifecycle, and persistence |
-| D1 | Users, workspaces, memberships, board metadata, comments, notifications, and job metadata |
-| Durable Object SQLite storage | Persist incremental CRDT updates and compacted snapshots for the board |
-| Async AI handler and provider adapter | Run clustering, diagram generation, and summary jobs; validate output before applying edits |
+| Component                             | Proposed responsibility                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Web client                            | Canvas rendering, interactions, presence UI, offline cache, and user-facing undo/redo                  |
+| Worker API                            | Authentication, authorization, workspace/board CRUD, comments, evaluation routes, and AI job endpoints |
+| Durable Object per board              | Board-level realtime coordination, WebSocket sessions, Yjs document lifecycle, and persistence         |
+| D1                                    | Users, workspaces, memberships, board metadata, comments, notifications, and job metadata              |
+| Durable Object SQLite storage         | Persist incremental CRDT updates and compacted snapshots for the board                                 |
+| Async AI handler and provider adapter | Run clustering, diagram generation, and summary jobs; validate output before applying edits            |
 
 ## 3. Realtime data flow (Phase 1 implemented)
 
@@ -72,12 +73,12 @@ The CRDT document is authoritative for collaborative canvas state. Relational re
 
 Roles are enforced server-side on HTTP API and realtime connections:
 
-| Role | Read board | Edit canvas | Comment | Manage members/settings |
-|---|---:|---:|---:|---:|
-| Owner | Yes | Yes | Yes | Yes |
-| Editor | Yes | Yes | Yes | No |
-| Commenter | Yes | No | Yes | No |
-| Viewer | Yes | No | No | No |
+| Role      | Read board | Edit canvas | Comment | Manage members/settings |
+| --------- | ---------: | ----------: | ------: | ----------------------: |
+| Owner     |        Yes |         Yes |     Yes |                     Yes |
+| Editor    |        Yes |         Yes |     Yes |                      No |
+| Commenter |        Yes |          No |     Yes |                      No |
+| Viewer    |        Yes |          No |      No |                      No |
 
 Centralize the permission matrix and use it for both HTTP and WebSocket authorization. Share tokens should be stored hashed, scoped to a board, revocable, and optionally expiring.
 
@@ -140,6 +141,18 @@ Treat AI output as untrusted data: validate object types, coordinates, text leng
 - **Per-User Collaborative Undo/Redo:** `Y.UndoManager` tracks only `LOCAL_EDIT_ORIGIN`, excluding remote WebSocket (`remote-ws`), IndexedDB, and migration transactions from the local undo stack. Undo/redo emits standard Yjs updates that synchronize to all peers.
 - **Connectors:** Connectors store `startPoint`, `endPoint`, and optional `startObjectId`/`endObjectId` references; moving or resizing an anchored object updates attached connector endpoints in the same transaction.
 - **Open Implementation Decisions:**
-  - Finalize snapshot compaction and version history recovery (Phase 4).
-  - Choose AI model/provider based on verified availability and quota (Phase 6).
-  - Define deployment secrets and environment bindings without committing credentials.
+  - Deployment secrets and remote Cloudflare bindings remain unconfigured locally until explicit production deployment approval.
+
+## 12. Phase 5 Comments, Mentions & Notifications
+
+- **Relational Storage (D1):** Migration `0002_comments_notifications.sql` adds `comments`, `comment_mentions`, and `notifications` tables with foreign keys to `boards` and `users`, indexes on `(board_id, object_id, created_at)` and `(recipient_user_id, read_at, created_at)`, and soft deletion (`deleted_at`) so historical threads remain intact even if a canvas object is deleted.
+- **Server-Enforced Permissions:** All comment/reply/edit/delete routes reuse `canPerformBoardAction(role, 'comment')` (allowing `owner`, `editor`, `commenter` and returning `403` for `viewer`). Editing/deleting a comment is restricted to the comment author or the board `owner`.
+- **Mentions & Notifications:** Mentions validate user IDs against actual board/workspace members, deduplicate targets, exclude self-notifications, and create `notifications` rows atomically. Clients poll `/api/boards/:boardId/objects/:objectId/comments` (2.5s when open) and `/api/notifications` (3s) — a lightweight free-tier-compatible approach that avoids adding a separate notification broker, with the trade-off of up to ~3s delivery latency.
+
+## 13. Phase 6 AI Facilitator
+
+- **Provider Adapter (`apps/worker/src/ai-provider.ts`):** Defines `AiProvider` with two implementations:
+  - `GeminiAiProvider`: Uses Google Gemini (`gemini-2.5-flash` via REST `generateContent` with `responseMimeType: 'application/json'`) when `GEMINI_API_KEY` is configured and `AI_PROVIDER !== 'stub'`.
+  - `StubAiProvider`: Deterministic local development stub used when no `GEMINI_API_KEY` is present or `AI_PROVIDER=stub`, explicitly surfaced as `providerMode: 'stub'`.
+- **Async Job Lifecycle (D1 `0003_ai_jobs.sql`):** `POST /api/boards/:boardId/ai/jobs` enforces `edit` permission, a per-user sliding rate limit (10 jobs / 60s -> `429`), records `baseVersion` (board `objects` count + Yjs state hash), runs the provider job via `ctx.waitUntil` (or inline fallback), validates structured JSON outputs with Zod (`validateClusterOutput`, `validateDiagramOutput`, `validateSummaryOutput`), and stores `resultPayload` in `ai_jobs`.
+- **Authoritative Yjs Integration:** Applying a completed job (`POST /api/boards/:boardId/ai/jobs/:jobId/apply` and client `applyAiProposalToDoc` in `packages/shared/src/yjs-objects.ts`) creates standard editable Yjs objects (frames, stickies, rectangles/ellipses, edge-clipped connectors) in a single `LOCAL_EDIT_ORIGIN` transaction so they sync in real time, persist in Durable Object SQLite, and support `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo. Stale board mutations return `409` unless `force: true` is confirmed, and duplicate applies return `409`.

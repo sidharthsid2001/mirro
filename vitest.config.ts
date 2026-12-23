@@ -38,6 +38,7 @@ export default defineConfig({
             'tests/auth-eval.test.ts',
             'tests/persistence-history.test.ts',
             'tests/comments-notifications.test.ts',
+            'tests/ai-facilitator.test.ts',
           ],
         },
       },

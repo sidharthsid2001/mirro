@@ -3,6 +3,7 @@ import { cors } from 'hono/cors';
 import {
   AuthSessionInputSchema,
   BoardIdSchema,
+  CreateAiJobInputSchema,
   CreateBoardInputSchema,
   CreateCommentInputSchema,
   CreateShareLinkInputSchema,
@@ -12,11 +13,15 @@ import {
   canPerformBoardAction,
   type BoardAction,
   type BoardRole,
+  type CanvasObject,
   type HealthResponse,
 } from '@mirro/shared';
-import { extractBearerToken, type AuthenticatedTokenContext } from './auth';
+import { AiProviderError, resolveAiProvider } from './ai-provider';
+import { extractBearerToken, sha256Hex, type AuthenticatedTokenContext } from './auth';
 import {
   consumeWsTicket,
+  countRecentAiJobs,
+  createAiJobRow,
   createBoardInWorkspace,
   createCommentWithMentions,
   createEvaluationSession,
@@ -24,6 +29,7 @@ import {
   createUserWithSessionToken,
   createWorkspace,
   extractMentionIds,
+  getAiJobById,
   getCommentById,
   getWorkspaceMemberRole,
   issueWsTicket,
@@ -32,6 +38,7 @@ import {
   listNotificationsForUser,
   listObjectComments,
   listWorkspacesForUser,
+  markAiJobApplied,
   markAllNotificationsRead,
   markNotificationRead,
   redeemShareLink,
@@ -39,6 +46,7 @@ import {
   resolveBoardRole,
   revokeShareLink,
   softDeleteComment,
+  updateAiJobProgress,
   updateCommentBody,
 } from './db';
 import { MirroBoardDO } from './board-do';
@@ -47,6 +55,8 @@ export interface Env {
   ENVIRONMENT?: string;
   ENABLE_EVAL_API?: string;
   ALLOW_ANON_DEV_WS?: string;
+  AI_PROVIDER?: string;
+  GEMINI_API_KEY?: string;
   BOARD_DO: DurableObjectNamespace<MirroBoardDO>;
   DB: D1Database;
 }
@@ -462,6 +472,156 @@ app.post('/api/notifications/read-all', async (c) => {
   }
   await markAllNotificationsRead(c.env.DB, auth.userId);
   return c.json({ ok: true });
+});
+
+// --- AI Facilitator Jobs (Phase 6) ---
+
+async function fetchBoardObjects(env: Env, boardId: string): Promise<CanvasObject[]> {
+  const stub = getBoardStub(env, boardId);
+  const res = await stub.fetch(
+    new Request('https://internal.do/internal/objects', {
+      method: 'GET',
+      headers: { 'x-mirro-internal': '1' },
+    }),
+  );
+  if (!res.ok) {
+    throw new Error('Failed to load board objects');
+  }
+  const data = (await res.json()) as { objects: CanvasObject[] };
+  return data.objects;
+}
+
+app.post('/api/boards/:boardId/ai/jobs', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'edit');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+
+  const recentCount = await countRecentAiJobs(c.env.DB, authorized.boardId, Date.now() - 60_000);
+  if (recentCount >= 10) {
+    return c.json({ error: 'Rate limit exceeded: too many AI requests' }, 429);
+  }
+
+  const rawBody = await c.req.text();
+  if (rawBody.length > 16_000) {
+    return c.json({ error: 'Payload too large' }, 413);
+  }
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(rawBody);
+  } catch {
+    return c.json({ error: 'Invalid JSON' }, 400);
+  }
+
+  const parsed = CreateAiJobInputSchema.safeParse(parsedBody);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid AI job payload', details: parsed.error.flatten() }, 400);
+  }
+
+  const objects = await fetchBoardObjects(c.env, authorized.boardId);
+  const snapshotHash = await sha256Hex(
+    JSON.stringify(objects.map((o) => ({ id: o.id, text: o.text, updatedAt: o.updatedAt }))),
+  );
+
+  let clusterNotes: Array<{ id: string; text: string }> = [];
+  if (parsed.data.type === 'cluster') {
+    const selectedSet = new Set(parsed.data.objectIds);
+    clusterNotes = objects
+      .filter((o) => selectedSet.has(o.id) && o.type === 'sticky')
+      .map((o) => ({ id: o.id, text: o.text }));
+    if (clusterNotes.length < 2) {
+      return c.json(
+        { error: 'At least 2 existing sticky notes on the board are required for clustering' },
+        400,
+      );
+    }
+  }
+
+  const provider = resolveAiProvider(c.env);
+  const jobId = crypto.randomUUID();
+  const job = await createAiJobRow(c.env.DB, {
+    id: jobId,
+    boardId: authorized.boardId,
+    requestedBy: authorized.auth.userId,
+    type: parsed.data.type,
+    providerMode: provider.mode,
+    modelName: provider.modelName,
+    inputSnapshotHash: snapshotHash,
+  });
+
+  const execute = async () => {
+    try {
+      await updateAiJobProgress(c.env.DB, jobId, 'processing', 45);
+      let result: unknown;
+      if (parsed.data.type === 'cluster') {
+        result = await provider.generateCluster(clusterNotes);
+      } else if (parsed.data.type === 'diagram') {
+        result = await provider.generateDiagram(parsed.data.prompt);
+      } else {
+        result = await provider.generateSummary(objects);
+      }
+      await updateAiJobProgress(c.env.DB, jobId, 'completed', 100, { resultPayload: result });
+    } catch (err) {
+      const code = err instanceof AiProviderError ? err.code : 'AI_EXECUTION_FAILED';
+      const msg = err instanceof Error ? err.message : 'AI job failed';
+      await updateAiJobProgress(c.env.DB, jobId, 'failed', 100, {
+        errorCode: code,
+        errorMessage: msg,
+      });
+    }
+  };
+
+  try {
+    c.executionCtx.waitUntil(execute());
+  } catch {
+    await execute();
+  }
+
+  return c.json({ job }, 202);
+});
+
+app.get('/api/boards/:boardId/ai/jobs/:jobId', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'read');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const job = await getAiJobById(c.env.DB, authorized.boardId, c.req.param('jobId'));
+  if (!job) {
+    return c.json({ error: 'AI job not found' }, 404);
+  }
+  return c.json({ job });
+});
+
+app.post('/api/boards/:boardId/ai/jobs/:jobId/apply', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'edit');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const job = await getAiJobById(c.env.DB, authorized.boardId, c.req.param('jobId'));
+  if (!job) {
+    return c.json({ error: 'AI job not found' }, 404);
+  }
+  if (job.status !== 'completed' || !job.resultPayload) {
+    return c.json({ error: 'AI job is not completed' }, 409);
+  }
+  if (job.appliedAt !== null) {
+    return c.json({ error: 'AI job has already been applied' }, 409);
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as { force?: boolean };
+  const objects = await fetchBoardObjects(c.env, authorized.boardId);
+  const currentHash = await sha256Hex(
+    JSON.stringify(objects.map((o) => ({ id: o.id, text: o.text, updatedAt: o.updatedAt }))),
+  );
+  if (!body.force && currentHash !== job.inputSnapshotHash) {
+    return c.json({ error: 'Board changed since preview was generated', stale: true }, 409);
+  }
+
+  const marked = await markAiJobApplied(c.env.DB, authorized.boardId, job.id);
+  if (!marked) {
+    return c.json({ error: 'AI job was already applied' }, 409);
+  }
+  return c.json({ ok: true, jobId: job.id });
 });
 
 // --- Auth, Workspaces, Boards & Share Links ---
