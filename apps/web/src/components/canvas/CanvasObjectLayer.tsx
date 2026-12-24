@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react';
 import type Konva from 'konva';
 import type { CanvasObject } from '@mirro/shared';
 import { StickyNoteObject } from './StickyNoteObject';
@@ -20,7 +21,7 @@ interface CanvasObjectLayerProps {
   onStartEdit: (id: string) => void;
 }
 
-export function CanvasObjectLayer({
+export const CanvasObjectLayer = memo(function CanvasObjectLayer({
   objects,
   selectedIds,
   draggable,
@@ -31,13 +32,26 @@ export function CanvasObjectLayer({
   onTransformEnd,
   onStartEdit,
 }: CanvasObjectLayerProps) {
-  const selectedSet = new Set(selectedIds);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   // Render frames first, connectors behind shapes so connected shapes stay selectable at center,
   // and interactive shapes/text on top.
-  const frames = objects.filter((o) => o.type === 'frame');
-  const connectors = objects.filter((o) => o.type === 'connector');
-  const foreground = objects.filter((o) => o.type !== 'frame' && o.type !== 'connector');
+  const { frames, connectors, foreground } = useMemo(() => {
+    const nextFrames: CanvasObject[] = [];
+    const nextConnectors: CanvasObject[] = [];
+    const nextForeground: CanvasObject[] = [];
+    for (let i = 0; i < objects.length; i++) {
+      const obj = objects[i]!;
+      if (obj.type === 'frame') {
+        nextFrames.push(obj);
+      } else if (obj.type === 'connector') {
+        nextConnectors.push(obj);
+      } else {
+        nextForeground.push(obj);
+      }
+    }
+    return { frames: nextFrames, connectors: nextConnectors, foreground: nextForeground };
+  }, [objects]);
 
   const renderForegroundObject = (obj: CanvasObject) => {
     const isSelected = selectedSet.has(obj.id);
@@ -131,4 +145,4 @@ export function CanvasObjectLayer({
       <SelectionTransformer selectedIds={selectedIds} layerRef={layerRef} />
     </>
   );
-}
+});

@@ -18,6 +18,7 @@ export default defineConfig({
             'tests/canvas-model.test.ts',
             'tests/session-auth.test.ts',
             'tests/workspace-sharing.test.ts',
+            'tests/viewport-culling.test.ts',
           ],
           environment: 'node',
         },

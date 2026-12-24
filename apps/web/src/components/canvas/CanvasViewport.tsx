@@ -13,6 +13,8 @@ import {
 } from '../../lib/board-store';
 import {
   DEFAULT_VIEWPORT,
+  computeVisibleWorldBounds,
+  cullObjectsForViewport,
   fitViewportToBounds,
   screenToWorld,
   worldToScreen,
@@ -281,9 +283,6 @@ export function CanvasViewport({
       return;
     }
 
-    const worldPt = screenToWorld(pointer, viewport);
-    provider.setLocalCursor(worldPt);
-
     if (panStateRef.current) {
       const { startScreen, origViewport } = panStateRef.current;
       setViewport({
@@ -293,6 +292,9 @@ export function CanvasViewport({
       });
       return;
     }
+
+    const worldPt = screenToWorld(pointer, viewport);
+    provider.setLocalCursor(worldPt);
 
     if (marquee) {
       setMarquee((prev) => (prev ? { ...prev, end: worldPt } : null));
@@ -446,6 +448,21 @@ export function CanvasViewport({
     [objects, editingId],
   );
 
+  const pinnedIds = useMemo(() => {
+    const set = new Set<string>(selectedIds);
+    if (editingId) {
+      set.add(editingId);
+    }
+    return set;
+  }, [selectedIds, editingId]);
+
+  const visibleBounds = useMemo(() => computeVisibleWorldBounds(viewport, size), [viewport, size]);
+
+  const visibleObjects = useMemo(
+    () => cullObjectsForViewport(objects, visibleBounds, pinnedIds),
+    [objects, visibleBounds, pinnedIds],
+  );
+
   useEffect(() => {
     if (!editingId) {
       return;
@@ -494,12 +511,18 @@ export function CanvasViewport({
         onFitToContent={() => setViewport(fitViewportToBounds(computeBoardBounds(objects), size))}
       />
 
-      <div ref={containerRef} className="canvas-viewport" style={gridStyle}>
+      <div
+        ref={containerRef}
+        className="canvas-viewport"
+        style={gridStyle}
+        data-visible-objects={visibleObjects.length}
+        data-total-objects={objects.length}
+      >
         <CanvasStage
           stageRef={stageRef}
           size={size}
           viewport={viewport}
-          objects={objects}
+          objects={visibleObjects}
           selectedIds={selectedIds}
           draggable={activeTool === 'select' && !isPanMode}
           collaborators={collaborators}
