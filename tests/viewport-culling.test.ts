@@ -3,8 +3,11 @@ import * as Y from 'yjs';
 import type { CanvasObject } from '@mirro/shared';
 import { createCanvasObject, readCanvasObjects } from '../apps/web/src/lib/board-store';
 import {
+  LOD_OVERVIEW_ZOOM_THRESHOLD,
+  LOD_SIMPLIFIED_ZOOM_THRESHOLD,
   computeVisibleWorldBounds,
   cullObjectsForViewport,
+  getCanvasLod,
   getNormalizedObjectBounds,
   screenToWorld,
   worldToScreen,
@@ -131,5 +134,14 @@ describe('G2 Viewport Culling & Coordinate Transforms', () => {
 
     // Underlying Y.Doc still retains both objects
     expect(readCanvasObjects(doc).map((o) => o.id)).toEqual([onScreen.id, offScreen.id]);
+  });
+
+  it('selects zoom-aware LOD levels around explicit thresholds', () => {
+    expect(getCanvasLod(1)).toBe('full');
+    expect(getCanvasLod(LOD_SIMPLIFIED_ZOOM_THRESHOLD)).toBe('full');
+    expect(getCanvasLod(LOD_SIMPLIFIED_ZOOM_THRESHOLD - 0.01)).toBe('simplified');
+    expect(getCanvasLod(LOD_OVERVIEW_ZOOM_THRESHOLD)).toBe('simplified');
+    expect(getCanvasLod(LOD_OVERVIEW_ZOOM_THRESHOLD - 0.01)).toBe('overview');
+    expect(getCanvasLod(0.1)).toBe('overview');
   });
 });

@@ -1,11 +1,13 @@
 import { memo } from 'react';
 import { Arrow, Circle, Group, Line } from 'react-konva';
 import type { ConnectorObject } from '@mirro/shared';
+import type { CanvasLod } from '../../lib/viewport';
 
 interface ConnectorObjectProps {
   obj: ConnectorObject;
   isSelected: boolean;
   draggable: boolean;
+  lod?: CanvasLod;
   onSelect: (id: string, additive: boolean) => void;
   onDragEnd: (id: string, dx: number, dy: number) => void;
 }
@@ -14,6 +16,7 @@ export const ConnectorObjectView = memo(function ConnectorObjectView({
   obj,
   isSelected,
   draggable,
+  lod = 'full',
   onSelect,
   onDragEnd,
 }: ConnectorObjectProps) {
@@ -21,6 +24,7 @@ export const ConnectorObjectView = memo(function ConnectorObjectView({
   const stroke = isSelected ? '#2563eb' : obj.stroke;
   // Standalone connectors can be dragged; attached connectors follow their anchored shapes.
   const canDrag = draggable && !obj.startObjectId && !obj.endObjectId;
+  const simplified = lod === 'overview' && !isSelected;
 
   return (
     <Group
@@ -45,7 +49,7 @@ export const ConnectorObjectView = memo(function ConnectorObjectView({
         }
       }}
     >
-      {obj.arrowEnd ? (
+      {obj.arrowEnd && !simplified ? (
         <Arrow
           points={points}
           stroke={stroke}
@@ -54,9 +58,16 @@ export const ConnectorObjectView = memo(function ConnectorObjectView({
           pointerLength={10}
           pointerWidth={10}
           hitStrokeWidth={16}
+          perfectDrawEnabled={lod === 'full' || isSelected}
         />
       ) : (
-        <Line points={points} stroke={stroke} strokeWidth={obj.strokeWidth} hitStrokeWidth={16} />
+        <Line
+          points={points}
+          stroke={stroke}
+          strokeWidth={obj.strokeWidth}
+          hitStrokeWidth={simplified ? 4 : 16}
+          perfectDrawEnabled={lod === 'full' || isSelected}
+        />
       )}
       {isSelected && (
         <>

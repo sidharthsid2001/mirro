@@ -23,6 +23,20 @@ export const MAX_ZOOM = 4;
 export const DEFAULT_VIEWPORT: ViewportState = { x: 0, y: 0, zoom: 1 };
 export const DEFAULT_VIEWPORT_OVERSCAN_PX = 200;
 
+export type CanvasLod = 'full' | 'simplified' | 'overview';
+export const LOD_SIMPLIFIED_ZOOM_THRESHOLD = 0.45;
+export const LOD_OVERVIEW_ZOOM_THRESHOLD = 0.25;
+
+export function getCanvasLod(zoom: number): CanvasLod {
+  if (zoom < LOD_OVERVIEW_ZOOM_THRESHOLD) {
+    return 'overview';
+  }
+  if (zoom < LOD_SIMPLIFIED_ZOOM_THRESHOLD) {
+    return 'simplified';
+  }
+  return 'full';
+}
+
 export function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
 }

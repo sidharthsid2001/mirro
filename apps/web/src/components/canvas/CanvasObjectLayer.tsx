@@ -1,6 +1,7 @@
 import { memo, useMemo } from 'react';
 import type Konva from 'konva';
 import type { CanvasObject } from '@mirro/shared';
+import type { CanvasLod } from '../../lib/viewport';
 import { StickyNoteObject } from './StickyNoteObject';
 import { RectangleObject } from './RectangleObject';
 import { EllipseObjectView } from './EllipseObject';
@@ -13,6 +14,7 @@ interface CanvasObjectLayerProps {
   objects: CanvasObject[];
   selectedIds: string[];
   draggable: boolean;
+  lod: CanvasLod;
   layerRef: React.RefObject<Konva.Layer | null>;
   onSelect: (id: string, additive: boolean) => void;
   onDragEnd: (id: string, x: number, y: number) => void;
@@ -25,6 +27,7 @@ export const CanvasObjectLayer = memo(function CanvasObjectLayer({
   objects,
   selectedIds,
   draggable,
+  lod,
   layerRef,
   onSelect,
   onDragEnd,
@@ -63,6 +66,7 @@ export const CanvasObjectLayer = memo(function CanvasObjectLayer({
             obj={obj}
             isSelected={isSelected}
             draggable={draggable}
+            lod={lod}
             onSelect={onSelect}
             onDragEnd={onDragEnd}
             onTransformEnd={onTransformEnd}
@@ -76,6 +80,7 @@ export const CanvasObjectLayer = memo(function CanvasObjectLayer({
             obj={obj}
             isSelected={isSelected}
             draggable={draggable}
+            lod={lod}
             onSelect={onSelect}
             onDragEnd={onDragEnd}
             onTransformEnd={onTransformEnd}
@@ -89,6 +94,7 @@ export const CanvasObjectLayer = memo(function CanvasObjectLayer({
             obj={obj}
             isSelected={isSelected}
             draggable={draggable}
+            lod={lod}
             onSelect={onSelect}
             onDragEnd={onDragEnd}
             onTransformEnd={onTransformEnd}
@@ -102,6 +108,7 @@ export const CanvasObjectLayer = memo(function CanvasObjectLayer({
             obj={obj}
             isSelected={isSelected}
             draggable={draggable}
+            lod={lod}
             onSelect={onSelect}
             onDragEnd={onDragEnd}
             onTransformEnd={onTransformEnd}
@@ -122,6 +129,7 @@ export const CanvasObjectLayer = memo(function CanvasObjectLayer({
             obj={obj}
             isSelected={selectedSet.has(obj.id)}
             draggable={draggable}
+            lod={lod}
             onSelect={onSelect}
             onDragEnd={onDragEnd}
             onTransformEnd={onTransformEnd}
@@ -136,6 +144,7 @@ export const CanvasObjectLayer = memo(function CanvasObjectLayer({
             obj={obj}
             isSelected={selectedSet.has(obj.id)}
             draggable={draggable}
+            lod={lod}
             onSelect={onSelect}
             onDragEnd={onDragConnectorEnd}
           />

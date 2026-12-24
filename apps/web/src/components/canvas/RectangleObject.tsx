@@ -7,11 +7,13 @@ export const RectangleObject = memo(function RectangleObject({
   obj,
   isSelected,
   draggable,
+  lod = 'full',
   onSelect,
   onDragEnd,
   onTransformEnd,
   onStartEdit,
 }: ObjectRenderProps<RectObject>) {
+  const showText = Boolean(obj.text) && (lod !== 'overview' || isSelected);
   return (
     <Group
       id={obj.id}
@@ -42,9 +44,10 @@ export const RectangleObject = memo(function RectangleObject({
         fill={obj.fill}
         stroke={isSelected ? '#2563eb' : obj.stroke}
         strokeWidth={obj.strokeWidth}
-        cornerRadius={6}
+        cornerRadius={lod === 'overview' && !isSelected ? 2 : 6}
+        perfectDrawEnabled={lod === 'full' || isSelected}
       />
-      {obj.text && (
+      {showText && (
         <Text
           x={10}
           y={10}
@@ -57,6 +60,7 @@ export const RectangleObject = memo(function RectangleObject({
           align="center"
           verticalAlign="middle"
           wrap="word"
+          listening={false}
         />
       )}
     </Group>

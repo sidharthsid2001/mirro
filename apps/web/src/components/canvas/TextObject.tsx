@@ -7,11 +7,13 @@ export const TextObjectView = memo(function TextObjectView({
   obj,
   isSelected,
   draggable,
+  lod = 'full',
   onSelect,
   onDragEnd,
   onTransformEnd,
   onStartEdit,
 }: ObjectRenderProps<TextObject>) {
+  const compactOverview = lod === 'overview' && !isSelected;
   return (
     <Group
       id={obj.id}
@@ -46,17 +48,30 @@ export const TextObjectView = memo(function TextObjectView({
           fill="rgba(37, 99, 235, 0.04)"
         />
       )}
-      <Text
-        x={4}
-        y={4}
-        width={Math.max(20, obj.w - 8)}
-        height={Math.max(20, obj.h - 8)}
-        text={obj.text || 'Text'}
-        fontSize={obj.fontSize}
-        fontFamily="system-ui, -apple-system, sans-serif"
-        fill={obj.color}
-        wrap="word"
-      />
+      {compactOverview ? (
+        <Rect
+          x={4}
+          y={Math.max(4, obj.h / 2 - 4)}
+          width={Math.max(20, obj.w - 8)}
+          height={8}
+          fill={obj.color}
+          opacity={0.45}
+          cornerRadius={4}
+          perfectDrawEnabled={false}
+        />
+      ) : (
+        <Text
+          x={4}
+          y={4}
+          width={Math.max(20, obj.w - 8)}
+          height={Math.max(20, obj.h - 8)}
+          text={obj.text || 'Text'}
+          fontSize={obj.fontSize}
+          fontFamily="system-ui, -apple-system, sans-serif"
+          fill={obj.color}
+          wrap="word"
+        />
+      )}
     </Group>
   );
 });

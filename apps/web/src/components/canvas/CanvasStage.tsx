@@ -3,7 +3,7 @@ import { Arrow, Layer, Rect, Stage } from 'react-konva';
 import type Konva from 'konva';
 import type { CanvasObject, Point } from '@mirro/shared';
 import type { CollaboratorPresence } from '../../lib/board-provider';
-import type { StageSize, ViewportState } from '../../lib/viewport';
+import type { CanvasLod, StageSize, ViewportState } from '../../lib/viewport';
 import { CanvasObjectLayer } from './CanvasObjectLayer';
 import { CollaboratorCursorLayer } from './CollaboratorCursor';
 
@@ -21,6 +21,7 @@ interface CanvasStageProps {
   stageRef: React.RefObject<Konva.Stage | null>;
   size: StageSize;
   viewport: ViewportState;
+  lod: CanvasLod;
   objects: CanvasObject[];
   selectedIds: string[];
   draggable: boolean;
@@ -43,6 +44,7 @@ export function CanvasStage({
   stageRef,
   size,
   viewport,
+  lod,
   objects,
   selectedIds,
   draggable,
@@ -85,6 +87,7 @@ export function CanvasStage({
           objects={objects}
           selectedIds={selectedIds}
           draggable={draggable}
+          lod={lod}
           layerRef={objectLayerRef}
           onSelect={onSelectObject}
           onDragEnd={onDragObjectEnd}

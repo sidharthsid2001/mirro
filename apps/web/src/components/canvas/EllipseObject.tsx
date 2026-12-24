@@ -7,11 +7,13 @@ export const EllipseObjectView = memo(function EllipseObjectView({
   obj,
   isSelected,
   draggable,
+  lod = 'full',
   onSelect,
   onDragEnd,
   onTransformEnd,
   onStartEdit,
 }: ObjectRenderProps<EllipseObject>) {
+  const showText = Boolean(obj.text) && (lod !== 'overview' || isSelected);
   return (
     <Group
       id={obj.id}
@@ -44,8 +46,9 @@ export const EllipseObjectView = memo(function EllipseObjectView({
         fill={obj.fill}
         stroke={isSelected ? '#2563eb' : obj.stroke}
         strokeWidth={obj.strokeWidth}
+        perfectDrawEnabled={lod === 'full' || isSelected}
       />
-      {obj.text && (
+      {showText && (
         <Text
           x={12}
           y={12}
@@ -58,6 +61,7 @@ export const EllipseObjectView = memo(function EllipseObjectView({
           align="center"
           verticalAlign="middle"
           wrap="word"
+          listening={false}
         />
       )}
     </Group>

@@ -16,6 +16,7 @@ import {
   computeVisibleWorldBounds,
   cullObjectsForViewport,
   fitViewportToBounds,
+  getCanvasLod,
   screenToWorld,
   worldToScreen,
   zoomAtPoint,
@@ -283,6 +284,9 @@ export function CanvasViewport({
       return;
     }
 
+    const worldPt = screenToWorld(pointer, viewport);
+    provider.setLocalCursor(worldPt);
+
     if (panStateRef.current) {
       const { startScreen, origViewport } = panStateRef.current;
       setViewport({
@@ -292,9 +296,6 @@ export function CanvasViewport({
       });
       return;
     }
-
-    const worldPt = screenToWorld(pointer, viewport);
-    provider.setLocalCursor(worldPt);
 
     if (marquee) {
       setMarquee((prev) => (prev ? { ...prev, end: worldPt } : null));
@@ -456,12 +457,21 @@ export function CanvasViewport({
     return set;
   }, [selectedIds, editingId]);
 
+  const prevVisibleObjectsRef = useRef<CanvasObject[]>([]);
+
   const visibleBounds = useMemo(() => computeVisibleWorldBounds(viewport, size), [viewport, size]);
 
-  const visibleObjects = useMemo(
-    () => cullObjectsForViewport(objects, visibleBounds, pinnedIds),
-    [objects, visibleBounds, pinnedIds],
-  );
+  const visibleObjects = useMemo(() => {
+    const next = cullObjectsForViewport(objects, visibleBounds, pinnedIds);
+    const prev = prevVisibleObjectsRef.current;
+    if (prev.length === next.length && next.every((item, idx) => item === prev[idx])) {
+      return prev;
+    }
+    prevVisibleObjectsRef.current = next;
+    return next;
+  }, [objects, visibleBounds, pinnedIds]);
+
+  const lod = getCanvasLod(viewport.zoom);
 
   useEffect(() => {
     if (!editingId) {
@@ -522,6 +532,7 @@ export function CanvasViewport({
           stageRef={stageRef}
           size={size}
           viewport={viewport}
+          lod={lod}
           objects={visibleObjects}
           selectedIds={selectedIds}
           draggable={activeTool === 'select' && !isPanMode}
