@@ -46,7 +46,7 @@
         "AI_PROVIDER": "gemini",
         "AI_MODEL": "gemini-3.5-flash-lite",
         "ALLOW_ANON_DEV_WS": "false",
-        "ENABLE_EVAL_API": "false",
+        "ENABLE_EVAL_API": "true",
       },
       "secrets": {
         "required": ["GEMINI_API_KEY"],
