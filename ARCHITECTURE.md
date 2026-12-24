@@ -1,158 +1,106 @@
-# Mirro Architecture
+# Mirro — System Architecture
 
-> **Status:** Phase 4 durable persistence, crash-safe snapshots/compaction, and version history are implemented. Comments, AI facilitator, and remote Cloudflare deployment remain planned.
+This document describes the **actual implemented architecture** of Mirro across its TypeScript monorepo (`apps/web`, `apps/worker`, `packages/shared`).
 
-## 1. Goals and constraints
+---
 
-Mirro is a collaborative whiteboard with:
+## 1. System Architecture
 
-- Multiple users editing the same board concurrently.
-- Conflict-free merging of concurrent and offline edits.
-- Persistent board state and recoverable history.
-- Server-enforced role-based access control.
-- AI operations that become ordinary, synchronized, undoable board edits.
-- Exact compatibility with the challenge evaluation API contracts.
+Mirro runs on a single-origin **Cloudflare Worker** (`apps/worker`) that serves the compiled React SPA (`apps/web/dist`) via Workers Static Assets and routes `/api/*` requests through **Hono**.
 
-The deployment target is a zero-cost/free-tier starting point. Free-tier quotas and service limits are finite and must be checked before release; the design must not imply unlimited usage.
-
-## 2. Proposed high-level architecture
+- **Frontend (`apps/web`):** React 19 + TypeScript + Konva (`react-konva`) infinite canvas, `yjs` CRDT client, `y-indexeddb` offline cache, `y-protocols` Awareness, and workspace/sharing/history/comments/AI UI panels.
+- **API & Auth Layer (`apps/worker/src/index.ts`):** Hono HTTP router enforcing Bearer token authentication, role permissions, rate limits, share-link redemption, and one-time WebSocket ticket issuance.
+- **Per-Board Realtime Coordinator (`apps/worker/src/board-do.ts`):** `MirroBoardDO` Durable Object (one instance per `boardId`) using WebSocket hibernation, maintaining the authoritative `Y.Doc`, broadcasting Yjs sync & Awareness updates, and persisting incremental updates + snapshots in **Durable Object SQLite**.
+- **Relational Metadata (`apps/worker/src/db.ts`):** **Cloudflare D1** storing users, workspaces, boards, memberships, share links, hashed access tokens, WebSocket tickets, comments, mentions, notifications, and asynchronous AI jobs.
+- **AI Facilitator (`apps/worker/src/ai-provider.ts`):** `GeminiAiProvider` calling the Google Gemini Interactions API (`https://generativelanguage.googleapis.com/v1beta/interactions`) with `gemini-3.5-flash-lite` and structured JSON output validated by Zod, plus `StubAiProvider` for deterministic tests.
 
 ```mermaid
-flowchart LR
-  U[Browser clients] --> WEB[React + TypeScript canvas]
-  WEB <--> IDX[IndexedDB offline cache]
-  WEB <-->|WebSocket / Yjs| DO[Durable Object per board]
-  WEB --> API[Cloudflare Worker API]
-  API --> D1[(Cloudflare D1)]
-  API --> DO
-  DO --> STORE[(Durable Object SQLite storage)]
-  API --> JOB[Async AI job handler]
-  JOB --> AI[AI provider adapter]
-  AI --> DO
+flowchart TD
+  Browser["React + Konva Client (yjs + y-indexeddb)"] -->|"Static Assets (/)"| Worker["Cloudflare Worker (Hono + Assets)"]
+  Browser -->|"HTTPS /api/*"| Worker
+  Browser -->|"WSS /api/boards/:id/ws?ticket=..."| Worker
+  Worker -->|"Auth, Metadata, Comments, AI Jobs"| D1["Cloudflare D1 (SQLite)"]
+  Worker -->|"Yjs Sync, Objects, Snapshots, WS"| DO["MirroBoardDO (Durable Object + SQLite)"]
+  Worker -->|"waitUntil() Async Inference"| Gemini["Gemini Interactions API (gemini-3.5-flash-lite)"]
 ```
 
-### Components
+---
 
-| Component                             | Proposed responsibility                                                                                |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Web client                            | Canvas rendering, interactions, presence UI, offline cache, and user-facing undo/redo                  |
-| Worker API                            | Authentication, authorization, workspace/board CRUD, comments, evaluation routes, and AI job endpoints |
-| Durable Object per board              | Board-level realtime coordination, WebSocket sessions, Yjs document lifecycle, and persistence         |
-| D1                                    | Users, workspaces, memberships, board metadata, comments, notifications, and job metadata              |
-| Durable Object SQLite storage         | Persist incremental CRDT updates and compacted snapshots for the board                                 |
-| Async AI handler and provider adapter | Run clustering, diagram generation, and summary jobs; validate output before applying edits            |
+## 2. Data Model
 
-## 3. Realtime data flow (Phase 1 implemented)
+### Cloudflare D1 (`apps/worker/migrations/0001_init.sql` – `0003_ai_jobs.sql`)
 
-1. The browser client instantiates `MirroBoardProvider` (`apps/web/src/lib/board-provider.ts`), attaching `IndexeddbPersistence` (`y-indexeddb`) to a local `Y.Doc` and `Awareness` (`y-protocols/awareness`).
-2. In local development (`ENVIRONMENT === "development"` or `"test"`), the client opens a WebSocket to `/api/boards/:boardId/ws`. Production environments reject this unauthenticated route with `403`.
-3. The Worker validates `:boardId` (`BoardIdSchema`) and forwards the upgrade request to `MirroBoardDO` (`env.BOARD_DO.idFromName(boardId)`).
-4. `MirroBoardDO` (`apps/worker/src/board-do.ts`) accepts the socket via Cloudflare's WebSocket Hibernation API (`this.ctx.acceptWebSocket(server)`), stores lightweight connection metadata via `server.serializeAttachment()`, reconstructs the `Y.Doc` lazily from SQLite if woken from hibernation, and sends `SyncStep1`.
-5. Binary messages follow `y-protocols` framing (`0` = sync, `1` = awareness):
-   - Sync messages are processed with `syncProtocol.readSyncMessage(decoder, encoder, doc, ws)` using the sender `WebSocket` as the Yjs transaction origin.
-   - New `Y.Doc` updates are persisted synchronously to Durable Object SQLite (`board_updates`: `id`, `update_payload`, `created_at`, `schema_version`) **before** being broadcast to all other connected sockets.
-   - Awareness updates are relayed to peer sockets without persisting to SQLite. On `webSocketClose` / `webSocketError`, `MirroBoardDO` broadcasts an awareness removal update for the socket's attached `awarenessClientId`.
-6. On reconnect, `MirroBoardProvider` re-sends `SyncStep1` and re-announces local awareness, merging any offline edits stored in IndexedDB cleanly via Yjs.
+- **`users`:** `id` (PK), `email` (UNIQUE, nullable), `display_name`, `created_at`
+- **`workspaces`:** `id` (PK), `name`, `owner_id` (FK -> `users.id`), `created_at`
+- **`workspace_members`:** `(workspace_id, user_id)` (PK, FKs -> `workspaces.id`, `users.id`), `role` (`owner|editor|commenter|viewer`), `created_at`
+- **`boards`:** `id` (PK), `workspace_id` (FK -> `workspaces.id`), `title`, `created_by` (FK -> `users.id`), `created_at`, `updated_at`
+- **`board_members`:** `(board_id, user_id)` (PK, FKs -> `boards.id`, `users.id`), `role`, `created_at`
+- **`share_links`:** `id` (PK), `board_id` (FK -> `boards.id`), `token_hash` (UNIQUE), `role`, `created_by` (FK -> `users.id`), `expires_at`, `revoked_at`, `created_at`
+- **`access_tokens`:** `id` (PK), `token_hash` (UNIQUE), `user_id` (FK -> `users.id`), `workspace_id` (nullable FK), `board_id` (nullable FK), `role`, `expires_at`, `revoked_at`, `created_at`
+- **`ws_tickets`:** `id` (PK), `ticket_hash` (UNIQUE), `board_id` (FK -> `boards.id`), `user_id` (FK -> `users.id`), `display_name`, `role`, `expires_at`, `used_at`, `created_at`
+- **`comments`:** `id` (PK), `board_id` (FK -> `boards.id`), `object_id`, `author_id` (FK -> `users.id`), `parent_id` (nullable FK -> `comments.id`), `body`, `created_at`, `updated_at`, `deleted_at`
+- **`comment_mentions`:** `id` (PK), `comment_id` (FK -> `comments.id`), `mentioned_user_id` (FK -> `users.id`), `created_at`, `UNIQUE(comment_id, mentioned_user_id)`
+- **`notifications`:** `id` (PK), `recipient_user_id` (FK -> `users.id`), `board_id` (FK -> `boards.id`), `comment_id` (nullable FK -> `comments.id`), `object_id`, `type`, `payload`, `read_at`, `created_at`
+- **`ai_jobs`:** `id` (PK), `board_id` (FK -> `boards.id`), `requested_by` (FK -> `users.id`), `type` (`cluster|diagram|summary`), `status` (`queued|processing|completed|failed`), `progress`, `provider_mode`, `model_name`, `input_snapshot_hash`, `error_code`, `error_message`, `result_payload`, `applied_at`, `created_at`, `updated_at`, `completed_at`
 
-## 4. Initial data model
+### Durable Object SQLite (`apps/worker/src/board-do.ts`)
 
-- **User**: id, email/provider identity, display name, created_at.
-- **Workspace**: id, name, owner_id, created_at.
-- **WorkspaceMember**: workspace_id, user_id, role.
-- **Board**: id, workspace_id, title, created_by, created_at, updated_at.
-- **BoardShare**: id, board_id, token_hash, role, expires_at, created_by.
-- **BoardSnapshot**: board_id, snapshot_version, state_payload, created_at.
-- **BoardUpdate**: board_id, update_id, update_payload, created_at.
-- **Comment**: id, board_id, object_id, author_id, body, created_at, updated_at.
-- **Mention/Notification**: recipient_id, comment_id or event_id, read_at, created_at.
-- **AIJob**: id, board_id, requested_by, job_type, status, progress, input_payload, result_payload, created_at, completed_at.
+- **`board_updates`:** `id` (INTEGER PK AUTOINCREMENT), `update_payload` (BLOB), `created_at` (INTEGER), `schema_version` (INTEGER)
+- **`board_snapshots`:** `id` (TEXT PK), `snapshot_payload` (BLOB), `state_vector` (BLOB), `schema_version` (INTEGER), `checksum` (TEXT), `covered_update_id` (INTEGER), `kind` (`automatic|manual`), `status` (`pending|ready|failed`), `label` (TEXT), `created_by` (TEXT), `created_at` (INTEGER)
 
-The CRDT document is authoritative for collaborative canvas state. Relational records hold application metadata and queryable entities. Avoid maintaining a second independently mutable copy of canvas objects.
+---
 
-## 5. Permissions
+## 3. Authentication, Authorization & Security
 
-Roles are enforced server-side on HTTP API and realtime connections:
+- **Opaque Bearer Tokens:** `POST /api/auth/session`, `POST /api/shares/redeem`, and `POST /api/eval/session` generate opaque tokens (`mirro_tok_...`), storing only their **SHA-256 hex digest** in D1 `access_tokens`.
+- **WebSocket Ticket Exchange:** Browser clients exchange their Bearer token at `POST /api/boards/:boardId/ws-ticket` for a short-lived, single-use ticket (`ws_tickets`, hashed with SHA-256, `used_at` marked on upgrade). Bearer tokens never appear in WebSocket URLs.
+- **Role Matrix (`packages/shared/src/schemas.ts`):**
+  - `owner`: `read`, `edit`, `comment`, `manage`
+  - `editor`: `read`, `edit`, `comment`
+  - `commenter`: `read`, `comment`
+  - `viewer`: `read`
+- **Server Enforcement:** `authorizeBoardAction` enforces roles on every HTTP route. Inside `MirroBoardDO`, WebSocket attachments store the verified `role`, rejecting `Yjs` sync mutations from `viewer`/`commenter` sockets.
+- **Share Links:** `POST /api/boards/:boardId/shares` (`manage` role required) creates `mirro_share_...` tokens hashed in `share_links`. `POST /api/shares/redeem` validates expiry/revocation and issues a board-scoped `access_tokens` entry. `DELETE /api/boards/:boardId/shares/:shareId` revokes links via `revoked_at`.
+- **Evaluation API Gate:** `POST /api/eval/session` is enabled only when `ENABLE_EVAL_API === "true"`.
 
-| Role      | Read board | Edit canvas | Comment | Manage members/settings |
-| --------- | ---------: | ----------: | ------: | ----------------------: |
-| Owner     |        Yes |         Yes |     Yes |                     Yes |
-| Editor    |        Yes |         Yes |     Yes |                      No |
-| Commenter |        Yes |          No |     Yes |                      No |
-| Viewer    |        Yes |          No |      No |                      No |
+---
 
-Centralize the permission matrix and use it for both HTTP and WebSocket authorization. Share tokens should be stored hashed, scoped to a board, revocable, and optionally expiring.
+## 4. Realtime Synchronization, Offline Merge & History
 
-## 6. Evaluation API contract
+- **Yjs Protocol:** Clients sync `Y.Doc` (`objects` `Y.Map` + legacy notes support) using `y-protocols/sync` (sync step 1/2 + incremental updates) and `y-protocols/awareness` over Durable Object hibernatable WebSockets.
+- **Awareness & Disconnect Cleanup:** `MirroBoardProvider` throttles cursor updates to `requestAnimationFrame`. `MirroBoardDO` preserves each socket's Awareness `clientId` and advancing clock in its WebSocket attachment so `webSocketClose` broadcasts an accepted null-state Awareness removal immediately.
+- **Offline & Reconnection:** `y-indexeddb` persists the local `Y.Doc` in browser IndexedDB. Offline edits merge automatically via CRDT state vectors upon WebSocket reconnection.
+- **Undo/Redo:** `Y.UndoManager` tracks local mutations tagged with `LOCAL_EDIT_ORIGIN` (including applied AI proposals) so users undo/redo only their own edits without reverting collaborators.
+- **Durable Snapshots & Crash-Safe Compaction:** `MirroBoardDO` appends incremental Yjs updates to `board_updates`. Snapshots (`automatic` or manual `label`) write `Y.encodeStateAsUpdate` + SHA-256 `checksum` + `covered_update_id` into `board_snapshots`, verify integrity before marking `ready`, and only then compact covered `board_updates`. Historical restore applies a verified snapshot state and broadcasts the diff to connected clients.
 
-The following paths and response shapes are challenge compatibility requirements and must remain stable:
+---
 
-- `POST /api/eval/session`: create a board with four users and return `board_id`, `owner_token`, `editor_token`, `commenter_token`, and `viewer_token`.
-- `GET /api/boards/{board_id}/objects`: return `{ "objects": [...] }`, with object fields including `id`, `type`, `x`, `y`, `w`, `h`, and `text` where applicable.
-- `POST /api/boards/{board_id}/objects`: create a supported object and return `{ "id": "..." }`.
-- `PATCH /api/boards/{board_id}/objects/{id}`: update object fields.
-- Authenticate with `Authorization: Bearer <token>`.
+## 5. AI Facilitator Workflow
 
-Evaluation API mutations must enter the same CRDT document used by browser clients. Do not implement a separate REST-only object store.
+1. **Job Creation (`POST /api/boards/:boardId/ai/jobs`):** Requires `edit` role, enforces per-board rate limits (`10` jobs / `60 s`), validates input with `CreateAiJobInputSchema`, hashes the current board state (`inputSnapshotHash`), inserts an `ai_jobs` row, and schedules execution in `c.executionCtx.waitUntil(...)`.
+2. **Provider Execution:** `resolveAiProvider(env)` selects `GeminiAiProvider` (`AI_PROVIDER=gemini`, `AI_MODEL=gemini-3.5-flash-lite`, Interactions API with JSON schema) or `StubAiProvider` (`AI_PROVIDER=stub`). Responses are validated against `AiClusterOutputSchema`, `AiDiagramOutputSchema`, or `AiSummaryOutputSchema`.
+3. **Polling & Proposal Application:** Clients poll `GET /api/boards/:boardId/ai/jobs/:jobId`. On `completed`, `POST /api/boards/:boardId/ai/jobs/:jobId/apply` verifies `applied_at IS NULL` and `inputSnapshotHash` (unless `force: true`), marks the job applied, and the client executes `applyAiProposalToDoc(provider.doc, proposal, LOCAL_EDIT_ORIGIN)` so AI outputs become normal, synced, undoable Yjs objects.
 
-Gate evaluation routes with an explicit deployment environment flag and disable them outside the intended evaluation environment.
+---
 
-## 7. AI edit flow
+## 6. Canvas Performance Architecture (Local G2 Phase 1 & 2)
 
-1. An authorized user submits an AI operation for selected board content or a text prompt.
-2. The API creates an asynchronous job and returns a job identifier.
-3. The worker validates input and generates a structured result.
-4. The result is schema-validated, permission-checked, and converted into standard board operations.
-5. The operations are applied to the board's Yjs document as a transaction with an identifiable origin.
-6. The Durable Object persists and broadcasts the update. Clients see progress and then the resulting edits.
-7. The client records the AI operation in its undo model. Shared undo semantics must be explicitly designed and tested; Yjs synchronization alone does not automatically provide a universal shared undo experience.
+_(Implemented on `feature/g2-canvas-performance-phase2` / `docs/assessment-readiness`; not yet deployed to `a4a386d` production.)_
 
-Treat AI output as untrusted data: validate object types, coordinates, text lengths, connector references, and operation counts before applying it.
-
-## 8. Storage and history strategy
-
-- Persist incremental Yjs updates so writes are not lost between snapshot intervals.
-- Create versioned snapshots after a configurable update count or size threshold.
-- Restore by loading a chosen snapshot and applying the appropriate subsequent updates, or by creating a new document state derived from that version.
-- Distinguish operational snapshots used for recovery from user-visible named history versions.
-- Make compaction crash-safe: persist the new snapshot before deleting updates covered by it.
-- Define retention and storage bounds appropriate to the selected free tier.
-
-## 9. Performance considerations
-
-- Avoid expensive React rerenders for every remote update.
-- Separate canvas viewport transforms from object coordinates.
-- Batch updates and use efficient spatial indexing for hit testing at larger board sizes.
-- Measure the challenge target of loading a 2,000-object board in under two seconds on representative hardware and network conditions.
-- Measure Worker CPU, Durable Object storage, D1 queries, WebSocket message sizes, and AI quota consumption.
-
-## 10. Trade-offs and risks
-
-- **Yjs vs custom synchronization:** Yjs offers established CRDT primitives and offline merge behavior, reducing the risk of designing a custom conflict-resolution protocol.
-- **One Durable Object per board:** Provides a natural coordination boundary, but a very large or highly active board may become a hot object. Load testing is required.
-- **D1 vs document storage:** D1 fits relational metadata and permissions; board CRDT state should remain with its board coordinator rather than be duplicated in relational rows.
-- **AI service quotas:** Availability and model quotas can vary. Use a provider adapter and return a clear quota/error state; never silently claim an AI operation succeeded.
-- **Shared undo:** Local undo is straightforward; cross-client undo requires explicit transaction ownership and tests.
-
-## 11. Phase 2 Canvas & CRDT Object Decisions
-
-- **Canvas Renderer:** `react-konva@19.3.2` + `konva@10.14.0` (compatible with React 19.3.1), using memoized per-object components (`StickyNoteObject`, `RectangleObject`, `EllipseObjectView`, `TextObjectView`, `ConnectorObjectView`, `FrameObjectView`), `Konva.Transformer` with scale normalization (`scaleX`/`scaleY` folded into canonical `w`/`h` on `transformEnd`), and a zero-overhead CSS radial-gradient dot grid synchronized to the local viewport.
-- **Viewport Separation:** `ViewportState` (`x`, `y`, `zoom`) in `apps/web/src/lib/viewport.ts` is strictly local to each browser session so panning/zooming never moves another collaborator's screen.
-- **Granular CRDT Object Model & Phase 1 Migration:** Board objects live in `doc.getMap<Y.Map<unknown>>('objects')`, where each object is a nested `Y.Map` and `text` is a `Y.Text`. Concurrent edits to different properties (e.g., position vs. color vs. text) merge without overwriting each other. `migrateLegacyNotesToObjects(doc)` idempotently migrates Phase 1 `notes` entries into `objects` with `MIGRATION_ORIGIN` while preserving legacy entries.
-- **Per-User Collaborative Undo/Redo:** `Y.UndoManager` tracks only `LOCAL_EDIT_ORIGIN`, excluding remote WebSocket (`remote-ws`), IndexedDB, and migration transactions from the local undo stack. Undo/redo emits standard Yjs updates that synchronize to all peers.
-- **Connectors:** Connectors store `startPoint`, `endPoint`, and optional `startObjectId`/`endObjectId` references; moving or resizing an anchored object updates attached connector endpoints in the same transaction.
-- **Open Implementation Decisions:**
-  - Deployment secrets and remote Cloudflare bindings remain unconfigured locally until explicit production deployment approval.
-
-## 12. Phase 5 Comments, Mentions & Notifications
-
-- **Relational Storage (D1):** Migration `0002_comments_notifications.sql` adds `comments`, `comment_mentions`, and `notifications` tables with foreign keys to `boards` and `users`, indexes on `(board_id, object_id, created_at)` and `(recipient_user_id, read_at, created_at)`, and soft deletion (`deleted_at`) so historical threads remain intact even if a canvas object is deleted.
-- **Server-Enforced Permissions:** All comment/reply/edit/delete routes reuse `canPerformBoardAction(role, 'comment')` (allowing `owner`, `editor`, `commenter` and returning `403` for `viewer`). Editing/deleting a comment is restricted to the comment author or the board `owner`.
-- **Mentions & Notifications:** Mentions validate user IDs against actual board/workspace members, deduplicate targets, exclude self-notifications, and create `notifications` rows atomically. Clients poll `/api/boards/:boardId/objects/:objectId/comments` (2.5s when open) and `/api/notifications` (3s) — a lightweight free-tier-compatible approach that avoids adding a separate notification broker, with the trade-off of up to ~3s delivery latency.
-
-## 13. Phase 6 AI Facilitator
-
-- **Provider Adapter (`apps/worker/src/ai-provider.ts`):** Defines `AiProvider` with two implementations:
-  - `GeminiAiProvider`: Uses Google Gemini (`gemini-3.5-flash-lite` by default via `AI_MODEL`, calling `POST /v1beta/interactions` with `response_format` JSON schema) when `AI_PROVIDER=gemini` and `GEMINI_API_KEY` is configured. Missing `GEMINI_API_KEY` when `AI_PROVIDER=gemini` returns an explicit `503 AI_CONFIGURATION_ERROR` rather than silently falling back to stub mode.
-  - `StubAiProvider`: Deterministic local development stub used when no `GEMINI_API_KEY` is present or `AI_PROVIDER=stub`, explicitly surfaced as `providerMode: 'stub'`.
-- **Async Job Lifecycle (D1 `0003_ai_jobs.sql`):** `POST /api/boards/:boardId/ai/jobs` enforces `edit` permission, a per-user sliding rate limit (10 jobs / 60s -> `429`), records `baseVersion` (board `objects` count + Yjs state hash), runs the provider job via `ctx.waitUntil` (or inline fallback), validates structured JSON outputs with Zod (`validateClusterOutput`, `validateDiagramOutput`, `validateSummaryOutput`), and stores `resultPayload` in `ai_jobs`.
-- **Authoritative Yjs Integration:** Applying a completed job (`POST /api/boards/:boardId/ai/jobs/:jobId/apply` and client `applyAiProposalToDoc` in `packages/shared/src/yjs-objects.ts`) creates standard editable Yjs objects (frames, stickies, rectangles/ellipses, edge-clipped connectors) in a single `LOCAL_EDIT_ORIGIN` transaction so they sync in real time, persist in Durable Object SQLite, and support `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo. Stale board mutations return `409` unless `force: true` is confirmed, and duplicate applies return `409`.
+- **Viewport Culling (`apps/web/src/lib/viewport.ts`):**
+  - `computeVisibleWorldBounds(viewport, size, 200)` transforms the stage bounds plus a `200 px` screen-space overscan margin into world space.
+  - `getNormalizedObjectBounds` normalizes negative widths/heights, connector `startPoint`/`endPoint` boxes, frame title tabs (`-32 px`), and rotated bounding boxes.
+  - `cullObjectsForViewport` filters only the rendered Konva node list while keeping selected and actively edited objects (`pinnedIds`) mounted. Underlying Yjs/IndexedDB/persistence state is never modified.
+- **React Reconciliation Reduction (`CanvasViewport.tsx`, `CanvasObjectLayer.tsx`):**
+  - `CanvasObjectLayer` is wrapped in `React.memo`, with memoized `selectedSet` and single-pass `frames`/`connectors`/`foreground` buckets.
+  - `prevVisibleObjectsRef` preserves array reference identity when the same objects remain visible across pan frames.
+- **Zoom-Aware Level of Detail (`getCanvasLod(zoom)`):**
+  - `full` (`zoom >= 0.45`): Full sticky shadows, text, frame headers/dashes, connector arrowheads, and `perfectDrawEnabled`.
+  - `simplified` (`0.25 <= zoom < 0.45`): Disables `shadowBlur` on sticky notes and `perfectDrawEnabled` on unselected shapes.
+  - `overview` (`zoom < 0.25`): Omits unreadable `<Text>`, frame headers/dashes, and connector arrowheads (using compact shapes/lines) while keeping root `<Group id={obj.id}>` mounted (zero remounts) and always rendering selected objects in full detail.
+- **Measured Local 2,000-Object Performance (`HeadlessChrome/159.0.0.0`, `1366x840`):**
+  - Cold initial render: `436–448 ms`; Warm initial render: `200–216 ms`
+  - Pan (`100%` zoom): `60.1–60.9 FPS`, `0` long tasks
+  - Zoom & Combined Pan+Zoom: `60.0–60.3 FPS`, `0` long tasks
+  - Fit-to-content (`10%`, 2,000 visible): `59.9 FPS` (one `49.9 ms` frame spike)
+  - Minimum zoom (`0.1` / `10%`, 2,000 visible): `60.8 FPS`, `0` long tasks
