@@ -19,7 +19,8 @@ import {
   migrateLegacyNotesToObjects,
 } from './board-store';
 
-export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'offline';
+export type ConnectionStatus =
+  'unauthenticated' | 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'auth_error';
 
 export interface CollaboratorPresence {
   clientId: number;
@@ -52,9 +53,11 @@ export class MirroBoardProvider {
   readonly undoManager: Y.UndoManager;
 
   private ws: WebSocket | null = null;
-  private status: ConnectionStatus = 'connecting';
-  private role: BoardRole = 'editor';
+  private status: ConnectionStatus = 'unauthenticated';
+  private role: BoardRole | null = null;
+  private authError: string | null = null;
   private readonly authToken: string | null;
+  private readonly allowAnonWs: boolean;
   private manualOffline = false;
   private destroyed = false;
   private reconnectTimer: number | null = null;
@@ -64,14 +67,21 @@ export class MirroBoardProvider {
   private pendingCursor: Point | null | undefined = undefined;
 
   private readonly statusListeners = new Set<(status: ConnectionStatus) => void>();
-  private readonly roleListeners = new Set<(role: BoardRole) => void>();
+  private readonly roleListeners = new Set<(role: BoardRole | null) => void>();
+  private readonly authErrorListeners = new Set<(error: string | null) => void>();
   private readonly syncedListeners = new Set<(synced: boolean) => void>();
   private readonly presenceListeners = new Set<(collaborators: CollaboratorPresence[]) => void>();
   private readonly undoListeners = new Set<(state: UndoState) => void>();
 
-  constructor(boardId: string, localUser: PresenceUser, authToken?: string | null) {
+  constructor(
+    boardId: string,
+    localUser: PresenceUser,
+    authToken?: string | null,
+    options?: { allowAnonWs?: boolean },
+  ) {
     this.boardId = boardId;
     this.authToken = authToken?.trim() || null;
+    this.allowAnonWs = options?.allowAnonWs === true;
     this.localUser = { ...localUser, cursor: null, selectedIds: [] };
     this.doc = new Y.Doc();
     this.awareness = new awarenessProtocol.Awareness(this.doc);
@@ -101,7 +111,9 @@ export class MirroBoardProvider {
     window.addEventListener('online', this.handleBrowserOnline);
     window.addEventListener('offline', this.handleBrowserOffline);
 
-    if (!navigator.onLine) {
+    if (!this.authToken && !this.allowAnonWs) {
+      this.setStatus('unauthenticated');
+    } else if (!navigator.onLine) {
       this.setStatus('offline');
     } else {
       this.connect();
@@ -122,10 +134,16 @@ export class MirroBoardProvider {
     return () => this.statusListeners.delete(listener);
   }
 
-  onRoleChange(listener: (role: BoardRole) => void): () => void {
+  onRoleChange(listener: (role: BoardRole | null) => void): () => void {
     this.roleListeners.add(listener);
     listener(this.role);
     return () => this.roleListeners.delete(listener);
+  }
+
+  onAuthErrorChange(listener: (error: string | null) => void): () => void {
+    this.authErrorListeners.add(listener);
+    listener(this.authError);
+    return () => this.authErrorListeners.delete(listener);
   }
 
   onIndexedDbSynced(listener: (synced: boolean) => void): () => void {
@@ -239,6 +257,26 @@ export class MirroBoardProvider {
     }
   }
 
+  private setAuthError(next: string | null): void {
+    if (this.authError === next) {
+      return;
+    }
+    this.authError = next;
+    for (const listener of this.authErrorListeners) {
+      listener(next);
+    }
+  }
+
+  private setRole(next: BoardRole | null): void {
+    if (this.role === next) {
+      return;
+    }
+    this.role = next;
+    for (const listener of this.roleListeners) {
+      listener(next);
+    }
+  }
+
   private connect(): void {
     if (this.destroyed || this.manualOffline || !navigator.onLine) {
       return;
@@ -250,13 +288,22 @@ export class MirroBoardProvider {
       return;
     }
 
-    this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
-
     if (this.authToken) {
+      this.setAuthError(null);
+      this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
       void this.connectWithTicket();
       return;
     }
 
+    if (!this.allowAnonWs) {
+      this.setRole(null);
+      this.setStatus('unauthenticated');
+      return;
+    }
+
+    this.setAuthError(null);
+    this.setRole('editor');
+    this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
     this.openWebSocket(buildWsUrl(this.boardId));
   }
 
@@ -269,18 +316,26 @@ export class MirroBoardProvider {
         method: 'POST',
         headers: { Authorization: `Bearer ${this.authToken}` },
       });
+      if (response.status === 401 || response.status === 403) {
+        this.setRole(null);
+        this.setAuthError(
+          response.status === 401
+            ? 'Session expired or invalid. Please start a new session or enter a valid token.'
+            : 'Access denied for this board.',
+        );
+        this.setStatus('auth_error');
+        return;
+      }
       if (!response.ok) {
-        this.setStatus('offline');
+        this.scheduleReconnect();
         return;
       }
       const data = (await response.json()) as { ticket: string; role: BoardRole };
       if (this.destroyed || this.manualOffline) {
         return;
       }
-      this.role = data.role;
-      for (const listener of this.roleListeners) {
-        listener(this.role);
-      }
+      this.setAuthError(null);
+      this.setRole(data.role);
       this.openWebSocket(buildWsUrl(this.boardId, data.ticket));
     } catch {
       if (!this.destroyed && !this.manualOffline) {
@@ -341,6 +396,9 @@ export class MirroBoardProvider {
     ws.addEventListener('close', () => {
       if (this.ws === ws) {
         this.ws = null;
+      }
+      if (this.status === 'auth_error' || this.status === 'unauthenticated') {
+        return;
       }
       if (this.destroyed || this.manualOffline || !navigator.onLine) {
         this.setStatus('offline');

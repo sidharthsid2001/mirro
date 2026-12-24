@@ -80,6 +80,7 @@ function buildHealthPayload(env: Env): HealthResponse {
     ok: true,
     service: 'mirro-worker',
     environment: env.ENVIRONMENT ?? 'development',
+    allowAnonWs: isLocalAnonWsAllowed(env),
     timestamp: new Date().toISOString(),
   };
 }

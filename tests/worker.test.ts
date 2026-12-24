@@ -25,6 +25,24 @@ describe('@mirro/worker health endpoints', () => {
     expect(response.status).toBe(200);
     const body = HealthResponseSchema.parse(await response.json());
     expect(body.ok).toBe(true);
+    expect(body.allowAnonWs).toBe(true);
+  });
+
+  it('reports allowAnonWs=false in production or when ALLOW_ANON_DEV_WS=false', async () => {
+    const prodRes = await app.request('/api/health', undefined, {
+      ENVIRONMENT: 'production',
+      ENABLE_EVAL_API: 'false',
+    });
+    const prodBody = HealthResponseSchema.parse(await prodRes.json());
+    expect(prodBody.allowAnonWs).toBe(false);
+
+    const disabledRes = await app.request('/api/health', undefined, {
+      ENVIRONMENT: 'development',
+      ALLOW_ANON_DEV_WS: 'false',
+      ENABLE_EVAL_API: 'false',
+    });
+    const disabledBody = HealthResponseSchema.parse(await disabledRes.json());
+    expect(disabledBody.allowAnonWs).toBe(false);
   });
 
   it('returns 404 JSON for unknown routes', async () => {

@@ -307,6 +307,7 @@ export const HealthResponseSchema = z.object({
   ok: z.literal(true),
   service: z.string().min(1),
   environment: z.string().min(1),
+  allowAnonWs: z.boolean().optional(),
   timestamp: z.string().min(1),
 });
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
