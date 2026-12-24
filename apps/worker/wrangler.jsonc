@@ -39,4 +39,40 @@
       "migrations_dir": "migrations",
     },
   ],
+  "env": {
+    "production": {
+      "vars": {
+        "ENVIRONMENT": "production",
+        "AI_PROVIDER": "gemini",
+        "AI_MODEL": "gemini-3.5-flash-lite",
+        "ALLOW_ANON_DEV_WS": "false",
+        "ENABLE_EVAL_API": "false",
+      },
+      "secrets": {
+        "required": ["GEMINI_API_KEY"],
+      },
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "BOARD_DO",
+            "class_name": "MirroBoardDO",
+          },
+        ],
+      },
+      "migrations": [
+        {
+          "tag": "v1",
+          "new_sqlite_classes": ["MirroBoardDO"],
+        },
+      ],
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "mirro-db",
+          "database_id": "98b006cf-c470-48c7-8a4f-9587b5f6d6d3",
+          "migrations_dir": "migrations",
+        },
+      ],
+    },
+  },
 }
