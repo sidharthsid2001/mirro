@@ -17,6 +17,7 @@ export default defineConfig({
             'tests/sync.test.ts',
             'tests/canvas-model.test.ts',
             'tests/session-auth.test.ts',
+            'tests/workspace-sharing.test.ts',
           ],
           environment: 'node',
         },

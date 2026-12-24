@@ -1,8 +1,9 @@
-import { BoardIdSchema } from '@mirro/shared';
+import { BoardIdSchema, type BoardRole } from '@mirro/shared';
 
 export const SESSION_TOKEN_KEY = 'mirro-session-token';
 export const SESSION_USER_ID_KEY = 'mirro-session-user-id';
 export const SESSION_BOARD_KEY = 'mirro-last-board-id';
+export const SESSION_WORKSPACE_KEY = 'mirro-last-workspace-id';
 export const PENDING_WORKSPACE_KEY = 'mirro-pending-workspace-id';
 export const ONBOARDING_ID_KEY = 'mirro-onboarding-id';
 export const USER_NAME_KEY = 'mirro-user-name';
@@ -65,10 +66,90 @@ export function captureInitialSession(
   };
 }
 
+export function captureShareParamFromUrl(
+  locationHref: string,
+  replaceUrl: (nextUrl: string) => void,
+): string | null {
+  const url = new URL(locationHref);
+  const rawShare = url.searchParams.get('share')?.trim() ?? '';
+  if (!rawShare) {
+    return null;
+  }
+  url.searchParams.delete('share');
+  replaceUrl(url.toString());
+  return rawShare;
+}
+
+export function extractShareToken(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return '';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const param = parsed.searchParams.get('share')?.trim();
+    if (param) {
+      return param;
+    }
+  } catch {
+    // Not a full URL; treat as raw share token
+  }
+  if (trimmed.includes('share=')) {
+    const query = trimmed.startsWith('?') ? trimmed : `?${trimmed.split('?')[1] ?? trimmed}`;
+    const params = new URLSearchParams(query);
+    const param = params.get('share')?.trim();
+    if (param) {
+      return param;
+    }
+  }
+  return trimmed;
+}
+
+export async function redeemShareToken(params: {
+  shareToken: string;
+  storage: StorageLike;
+  fetchImpl?: typeof fetch;
+}): Promise<{ boardId: string; role: BoardRole; token: string }> {
+  const tokenInput = extractShareToken(params.shareToken);
+  if (tokenInput.length < 10) {
+    throw new Error('Please enter a valid share link or share token.');
+  }
+  const doFetch = params.fetchImpl ?? fetch;
+  const res = await doFetch('/api/shares/redeem', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: tokenInput }),
+  });
+  if (!res.ok) {
+    let message = `Unable to redeem share link (HTTP ${res.status})`;
+    try {
+      const data = (await res.json()) as { error?: unknown };
+      if (typeof data.error === 'string' && data.error.trim()) {
+        message = data.error.trim();
+      }
+    } catch {
+      // Ignore JSON error
+    }
+    throw new Error(message);
+  }
+  const data = (await res.json()) as { board_id: string; role: BoardRole; token: string };
+  if (!data.token || !data.board_id) {
+    throw new Error('Server returned an incomplete share session.');
+  }
+  params.storage.setItem(SESSION_TOKEN_KEY, data.token);
+  params.storage.setItem(SESSION_BOARD_KEY, data.board_id);
+  params.storage.removeItem(SESSION_USER_ID_KEY);
+  params.storage.removeItem(SESSION_WORKSPACE_KEY);
+  params.storage.removeItem(PENDING_WORKSPACE_KEY);
+  params.storage.removeItem(ONBOARDING_ID_KEY);
+  return { boardId: data.board_id, role: data.role, token: data.token };
+}
+
 export function clearStoredSession(storage: StorageLike): void {
   storage.removeItem(SESSION_TOKEN_KEY);
   storage.removeItem(SESSION_USER_ID_KEY);
   storage.removeItem(SESSION_BOARD_KEY);
+  storage.removeItem(SESSION_WORKSPACE_KEY);
   storage.removeItem(PENDING_WORKSPACE_KEY);
   storage.removeItem(ONBOARDING_ID_KEY);
 }

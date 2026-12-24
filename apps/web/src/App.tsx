@@ -17,18 +17,33 @@ import {
   OnboardingAuthError,
   SESSION_BOARD_KEY,
   SESSION_TOKEN_KEY,
+  SESSION_USER_ID_KEY,
+  SESSION_WORKSPACE_KEY,
   USER_COLOR_KEY,
   USER_NAME_KEY,
   captureInitialSession,
+  captureShareParamFromUrl,
   clearStoredSession,
+  redeemShareToken,
   runResumableOnboarding,
 } from './lib/session-auth';
+import {
+  LatestRequestController,
+  createBoardApi,
+  createWorkspaceApi,
+  fetchWorkspaceBoards,
+  fetchWorkspaces,
+  type BoardInfo,
+  type WorkspaceInfo,
+} from './lib/workspace-api';
 import { getObjectsMap, readCanvasObjects } from './lib/board-store';
 import { CanvasViewport } from './components/canvas/CanvasViewport';
 import { HistoryPanel } from './components/HistoryPanel';
 import { CommentsPanel } from './components/CommentsPanel';
 import { NotificationsMenu } from './components/NotificationsMenu';
 import { AiFacilitatorPanel } from './components/AiFacilitatorPanel';
+import { WorkspaceDrawer } from './components/WorkspaceDrawer';
+import { ShareModal } from './components/ShareModal';
 
 const COLLABORATOR_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#9333ea', '#ea580c', '#0d9488'];
 
@@ -71,6 +86,12 @@ function formatStatusLabel(status: ConnectionStatus): string {
 }
 
 export function App() {
+  const pendingShareTokenRef = useRef<string | null | undefined>(undefined);
+  if (pendingShareTokenRef.current === undefined) {
+    pendingShareTokenRef.current = captureShareParamFromUrl(window.location.href, (nextUrl) =>
+      window.history.replaceState({}, '', nextUrl),
+    );
+  }
   const initialSessionRef = useRef<ReturnType<typeof captureInitialSession> | null>(null);
   if (initialSessionRef.current === null) {
     initialSessionRef.current = captureInitialSession(
@@ -80,9 +101,7 @@ export function App() {
     );
   }
   const [boardId, setBoardId] = useState<string | null>(() => initialSessionRef.current!.boardId);
-  const [boardInput, setBoardInput] = useState<string>(boardId ?? '');
   const [authToken, setAuthToken] = useState<string>(() => initialSessionRef.current!.authToken);
-  const [tokenInput, setTokenInput] = useState<string>(authToken);
   const [allowAnonWs, setAllowAnonWs] = useState<boolean | null>(null);
   const [role, setRole] = useState<BoardRole | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -98,15 +117,189 @@ export function App() {
   const [rightPanel, setRightPanel] = useState<'none' | 'history' | 'comments' | 'ai'>('none');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
+  // Workspace, board & sharing UI state
+  const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
+  const [workspacesLoading, setWorkspacesLoading] = useState<boolean>(false);
+  const [workspacesError, setWorkspacesError] = useState<string | null>(null);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(
+    () => sessionStorage.getItem(SESSION_WORKSPACE_KEY) || null,
+  );
+  const [boards, setBoards] = useState<BoardInfo[]>([]);
+  const [boardsLoading, setBoardsLoading] = useState<boolean>(false);
+  const [boardsError, setBoardsError] = useState<string | null>(null);
+  const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState<boolean>(false);
+  const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
+
   // Landing screen state
   const [displayNameInput, setDisplayNameInput] = useState<string>(
     () => sessionStorage.getItem(USER_NAME_KEY) ?? '',
   );
   const [manualJoinOpen, setManualJoinOpen] = useState<boolean>(false);
+  const [shareRedeemOpen, setShareRedeemOpen] = useState<boolean>(false);
+  const [landingShareInput, setLandingShareInput] = useState<string>('');
   const [manualBoardInput, setManualBoardInput] = useState<string>(() => getUrlBoardId() ?? '');
   const [manualTokenInput, setManualTokenInput] = useState<string>('');
   const [landingBusy, setLandingBusy] = useState<boolean>(false);
+  const [pendingShareToken, setPendingShareToken] = useState<string | null>(
+    () => pendingShareTokenRef.current ?? null,
+  );
+  const [redeemingInitialShare, setRedeemingInitialShare] = useState<boolean>(() =>
+    Boolean(pendingShareTokenRef.current),
+  );
   const [landingError, setLandingError] = useState<string | null>(null);
+
+  const mountedRef = useRef<boolean>(true);
+  const workspacesRequestRef = useRef<LatestRequestController>(new LatestRequestController());
+  const boardsRequestRef = useRef<LatestRequestController>(new LatestRequestController());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const wsGuard = workspacesRequestRef.current;
+    const boardsGuard = boardsRequestRef.current;
+    return () => {
+      mountedRef.current = false;
+      wsGuard.invalidate();
+      boardsGuard.invalidate();
+    };
+  }, []);
+
+  // Auto-redeem ?share=<token> when arriving via a share link
+  useEffect(() => {
+    if (!pendingShareToken) {
+      return;
+    }
+    let active = true;
+    setRedeemingInitialShare(true);
+    void redeemShareToken({ shareToken: pendingShareToken, storage: sessionStorage })
+      .then((res) => {
+        if (!active) return;
+        const url = new URL(window.location.href);
+        url.searchParams.set('board', res.boardId);
+        url.searchParams.delete('token');
+        url.searchParams.delete('share');
+        window.history.replaceState({}, '', url);
+
+        workspacesRequestRef.current.invalidate();
+        boardsRequestRef.current.invalidate();
+        setPendingShareToken(null);
+        setSelectedWorkspaceId(null);
+        setBoardId(res.boardId);
+        setAuthToken(res.token);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLandingShareInput(pendingShareToken);
+        setShareRedeemOpen(true);
+        setPendingShareToken(null);
+        setLandingError(
+          err instanceof Error ? err.message : 'Invalid, expired, or revoked share link.',
+        );
+      })
+      .finally(() => {
+        if (active) setRedeemingInitialShare(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [pendingShareToken]);
+
+  // Load workspaces whenever an authenticated token is active
+  const loadWorkspaces = useMemo(
+    () => async (tokenToUse: string) => {
+      const guard = workspacesRequestRef.current;
+      if (!tokenToUse) {
+        guard.invalidate();
+        setWorkspaces([]);
+        setWorkspacesLoading(false);
+        setWorkspacesError(null);
+        return;
+      }
+      const { requestId, signal } = guard.begin();
+      setWorkspacesLoading(true);
+      setWorkspacesError(null);
+      try {
+        const list = await fetchWorkspaces(tokenToUse, fetch, signal);
+        if (!mountedRef.current || !guard.isCurrent(requestId)) {
+          return;
+        }
+        setWorkspaces(list);
+        setSelectedWorkspaceId((prev) => {
+          if (prev && list.some((ws) => ws.id === prev)) {
+            return prev;
+          }
+          const stored = sessionStorage.getItem(SESSION_WORKSPACE_KEY);
+          if (stored && list.some((ws) => ws.id === stored)) {
+            return stored;
+          }
+          return null;
+        });
+      } catch (err) {
+        if (!mountedRef.current || !guard.isCurrent(requestId)) {
+          return;
+        }
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        setWorkspacesError(err instanceof Error ? err.message : 'Unable to load workspaces');
+      } finally {
+        if (mountedRef.current && guard.isCurrent(requestId)) {
+          setWorkspacesLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const loadBoards = useMemo(
+    () => async (tokenToUse: string, wsId: string) => {
+      const guard = boardsRequestRef.current;
+      if (!tokenToUse || !wsId) {
+        guard.invalidate();
+        setBoards([]);
+        setBoardsLoading(false);
+        setBoardsError(null);
+        return;
+      }
+      const { requestId, signal } = guard.begin();
+      setBoardsLoading(true);
+      setBoardsError(null);
+      try {
+        const list = await fetchWorkspaceBoards(tokenToUse, wsId, fetch, signal);
+        if (!mountedRef.current || !guard.isCurrent(requestId)) {
+          return;
+        }
+        setBoards(list);
+      } catch (err) {
+        if (!mountedRef.current || !guard.isCurrent(requestId)) {
+          return;
+        }
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        setBoardsError(err instanceof Error ? err.message : 'Unable to load boards');
+      } finally {
+        if (mountedRef.current && guard.isCurrent(requestId)) {
+          setBoardsLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    void loadWorkspaces(authToken);
+  }, [authToken, loadWorkspaces]);
+
+  useEffect(() => {
+    if (!authToken || !selectedWorkspaceId) {
+      boardsRequestRef.current.invalidate();
+      setBoards([]);
+      setBoardsLoading(false);
+      setBoardsError(null);
+      return;
+    }
+    void loadBoards(authToken, selectedWorkspaceId);
+  }, [authToken, selectedWorkspaceId, loadBoards]);
 
   // Discover whether the active backend allows anonymous local dev WebSockets
   useEffect(() => {
@@ -207,7 +400,11 @@ export function App() {
     setLandingBusy(true);
     setLandingError(null);
     try {
-      const { token, boardId: createdBoardId } = await runResumableOnboarding({
+      const {
+        token,
+        workspaceId: createdWorkspaceId,
+        boardId: createdBoardId,
+      } = await runResumableOnboarding({
         displayName: trimmedName,
         storage: sessionStorage,
       });
@@ -216,22 +413,21 @@ export function App() {
       localUserRef.current = updatedUser;
       setLocalUser(updatedUser);
       sessionStorage.setItem(USER_NAME_KEY, updatedUser.name);
+      sessionStorage.setItem(SESSION_WORKSPACE_KEY, createdWorkspaceId);
 
       const url = new URL(window.location.href);
       url.searchParams.set('board', createdBoardId);
       url.searchParams.delete('token');
       window.history.replaceState({}, '', url);
 
+      setSelectedWorkspaceId(createdWorkspaceId);
       setBoardId(createdBoardId);
-      setBoardInput(createdBoardId);
       setAuthToken(token);
-      setTokenInput(token);
     } catch (err) {
       if (err instanceof OnboardingAuthError) {
         setAuthToken('');
-        setTokenInput('');
         setBoardId('');
-        setBoardInput('');
+        setSelectedWorkspaceId(null);
         setRole(null);
         setAuthError(null);
         setLandingError(err.message);
@@ -271,47 +467,110 @@ export function App() {
     window.history.replaceState({}, '', url);
 
     setBoardId(parsed.data);
-    setBoardInput(parsed.data);
     setAuthToken(tok);
-    setTokenInput(tok);
+  };
+
+  const handleRedeemShareInput = async (shareInput: string) => {
+    const res = await redeemShareToken({ shareToken: shareInput, storage: sessionStorage });
+    const url = new URL(window.location.href);
+    url.searchParams.set('board', res.boardId);
+    url.searchParams.delete('token');
+    url.searchParams.delete('share');
+    window.history.replaceState({}, '', url);
+
+    setSelectedWorkspaceId(null);
+    setWorkspaces([]);
+    setBoards([]);
+    setRightPanel('none');
+    setBoardId(res.boardId);
+    setAuthToken(res.token);
+  };
+
+  const handleLandingShareSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!landingShareInput.trim()) {
+      setLandingError('Paste a share URL or token to continue.');
+      return;
+    }
+    setLandingBusy(true);
+    setLandingError(null);
+    try {
+      await handleRedeemShareInput(landingShareInput);
+    } catch (err) {
+      setLandingError(err instanceof Error ? err.message : 'Unable to redeem share link.');
+    } finally {
+      setLandingBusy(false);
+    }
+  };
+
+  const handleSelectWorkspace = (wsId: string) => {
+    if (wsId !== selectedWorkspaceId) {
+      boardsRequestRef.current.invalidate();
+      setBoards([]);
+      setBoardsError(null);
+    }
+    setSelectedWorkspaceId(wsId);
+    sessionStorage.setItem(SESSION_WORKSPACE_KEY, wsId);
+  };
+
+  const handleSelectBoard = (nextBoardId: string, nextWorkspaceId: string | null) => {
+    sessionStorage.setItem(SESSION_BOARD_KEY, nextBoardId);
+    if (nextWorkspaceId) {
+      sessionStorage.setItem(SESSION_WORKSPACE_KEY, nextWorkspaceId);
+      setSelectedWorkspaceId(nextWorkspaceId);
+    }
+
+    const url = new URL(window.location.href);
+    url.searchParams.set('board', nextBoardId);
+    url.searchParams.delete('token');
+    window.history.replaceState({}, '', url);
+
+    setRightPanel('none');
+    setSelectedIds([]);
+    setBoardId(nextBoardId);
+  };
+
+  const handleCreateWorkspace = async (name: string) => {
+    if (!authToken) {
+      throw new Error('Authentication required to create a workspace.');
+    }
+    const created = await createWorkspaceApi(authToken, name);
+    await loadWorkspaces(authToken);
+    handleSelectWorkspace(created.id);
+  };
+
+  const handleCreateBoard = async (wsId: string, title: string) => {
+    if (!authToken) {
+      throw new Error('Authentication required to create a board.');
+    }
+    const created = await createBoardApi(authToken, wsId, title);
+    await loadBoards(authToken, wsId);
+    handleSelectBoard(created.id, wsId);
   };
 
   const handleSignOut = () => {
+    workspacesRequestRef.current.invalidate();
+    boardsRequestRef.current.invalidate();
     clearStoredSession(sessionStorage);
     const url = new URL(window.location.href);
     url.searchParams.delete('board');
     url.searchParams.delete('token');
+    url.searchParams.delete('share');
     window.history.replaceState({}, '', url);
     setAuthToken('');
-    setTokenInput('');
     setBoardId(null);
-    setBoardInput('');
+    setSelectedWorkspaceId(null);
+    setWorkspaces([]);
+    setWorkspacesLoading(false);
+    setWorkspacesError(null);
+    setBoards([]);
+    setBoardsLoading(false);
+    setBoardsError(null);
+    setWorkspaceDrawerOpen(false);
+    setShareModalOpen(false);
     setRole(null);
     setAuthError(null);
     setRightPanel('none');
-  };
-
-  const handleSwitchBoard = (event: React.FormEvent) => {
-    event.preventDefault();
-    const parsed = BoardIdSchema.safeParse(boardInput);
-    if (!parsed.success) {
-      return;
-    }
-    const nextToken = tokenInput.trim();
-    if (nextToken) {
-      sessionStorage.setItem(SESSION_TOKEN_KEY, nextToken);
-    } else {
-      sessionStorage.removeItem(SESSION_TOKEN_KEY);
-    }
-    sessionStorage.setItem(SESSION_BOARD_KEY, parsed.data);
-
-    const url = new URL(window.location.href);
-    url.searchParams.set('board', parsed.data);
-    url.searchParams.delete('token');
-    window.history.replaceState({}, '', url);
-
-    setBoardId(parsed.data);
-    setAuthToken(nextToken);
   };
 
   const handleToggleOffline = () => {
@@ -340,12 +599,24 @@ export function App() {
     return 'pill pill-warn';
   }, [status]);
 
-  if (allowAnonWs === null && !authToken) {
+  const activeWorkspace = useMemo(
+    () => workspaces.find((ws) => ws.id === selectedWorkspaceId) ?? null,
+    [workspaces, selectedWorkspaceId],
+  );
+  const activeBoardMeta = useMemo(
+    () => boards.find((b) => b.id === activeBoardId) ?? null,
+    [boards, activeBoardId],
+  );
+  const activeBoardTitle = activeBoardMeta?.title ?? activeBoardId ?? 'Board';
+
+  if (redeemingInitialShare || (allowAnonWs === null && !authToken)) {
     return (
       <div className="landing-screen">
         <div className="landing-card">
           <h1 className="landing-title">Mirro</h1>
-          <p className="meta-text">Checking session environment...</p>
+          <p className="meta-text">
+            {redeemingInitialShare ? 'Redeeming share link...' : 'Checking session environment...'}
+          </p>
         </div>
       </div>
     );
@@ -387,13 +658,44 @@ export function App() {
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => setManualJoinOpen((prev) => !prev)}
+              onClick={() => {
+                setShareRedeemOpen((prev) => !prev);
+                setManualJoinOpen(false);
+              }}
+            >
+              Redeem a share link
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                setManualJoinOpen((prev) => !prev);
+                setShareRedeemOpen(false);
+              }}
             >
               {requestedBoard || manualJoinOpen
                 ? 'Sign in with bearer token'
                 : 'Open existing board with token'}
             </button>
           </div>
+
+          {shareRedeemOpen && (
+            <form className="landing-form" onSubmit={(e) => void handleLandingShareSubmit(e)}>
+              <label htmlFor="landing-share-input" className="landing-label">
+                Share link or token
+              </label>
+              <input
+                id="landing-share-input"
+                value={landingShareInput}
+                onChange={(e) => setLandingShareInput(e.target.value)}
+                placeholder="Paste ?share=... link or mirro_share_..."
+                disabled={landingBusy}
+              />
+              <button type="submit" className="btn-primary" disabled={landingBusy}>
+                {landingBusy ? 'Redeeming...' : 'Join Shared Board'}
+              </button>
+            </form>
+          )}
 
           {(requestedBoard || manualJoinOpen) && (
             <form className="landing-form" onSubmit={handleManualJoin}>
@@ -437,29 +739,23 @@ export function App() {
       <header className="topbar">
         <div className="brand-group">
           <h1 className="brand">Mirro</h1>
-          <form className="board-switcher" onSubmit={handleSwitchBoard}>
-            <label htmlFor="board-id-input" className="sr-only">
-              Board ID
-            </label>
-            <input
-              id="board-id-input"
-              value={boardInput}
-              onChange={(e) => setBoardInput(e.target.value)}
-              placeholder="board-id"
-              aria-label="Board ID"
-            />
-            <input
-              type="password"
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              placeholder="bearer token (optional)"
-              aria-label="Bearer token"
-              style={{ width: '140px' }}
-            />
-            <button type="submit" className="btn-secondary">
-              Open
-            </button>
-          </form>
+          <button
+            type="button"
+            className="workspace-pill-btn"
+            onClick={() => setWorkspaceDrawerOpen(true)}
+            data-testid="workspace-switcher-btn"
+            aria-label="Open workspaces and boards switcher"
+          >
+            <span className="workspace-pill-ws">
+              {activeWorkspace ? activeWorkspace.name : 'Workspaces'}
+            </span>
+            <span className="workspace-pill-sep" aria-hidden="true">
+              /
+            </span>
+            <span className="workspace-pill-board" data-testid="active-board-title">
+              {activeBoardTitle}
+            </span>
+          </button>
           <span className="pill pill-neutral" data-testid="board-role">
             {role === null
               ? 'Authorizing...'
@@ -509,12 +805,19 @@ export function App() {
             authToken={authToken}
             onNavigateToObject={(targetBoardId, _objectId) => {
               if (targetBoardId !== activeBoardId) {
-                setBoardInput(targetBoardId);
-                setBoardId(targetBoardId);
+                handleSelectBoard(targetBoardId, selectedWorkspaceId);
               }
               setRightPanel('comments');
             }}
           />
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setShareModalOpen(true)}
+            data-testid="share-button"
+          >
+            Share
+          </button>
           <button type="button" className="btn-secondary" onClick={handleToggleOffline}>
             {manualOffline ? 'Reconnect' : 'Go Offline'}
           </button>
@@ -598,6 +901,41 @@ export function App() {
           />
         )}
       </div>
+      <WorkspaceDrawer
+        open={workspaceDrawerOpen}
+        onClose={() => setWorkspaceDrawerOpen(false)}
+        authToken={authToken}
+        workspaces={workspaces}
+        workspacesLoading={workspacesLoading}
+        workspacesError={workspacesError}
+        onRetryWorkspaces={() => void loadWorkspaces(authToken)}
+        selectedWorkspaceId={selectedWorkspaceId}
+        onSelectWorkspace={handleSelectWorkspace}
+        onCreateWorkspace={handleCreateWorkspace}
+        boards={boards}
+        boardsLoading={boardsLoading}
+        boardsError={boardsError}
+        onRetryBoards={() => {
+          if (selectedWorkspaceId) {
+            void loadBoards(authToken, selectedWorkspaceId);
+          }
+        }}
+        activeBoardId={activeBoardId}
+        onSelectBoard={handleSelectBoard}
+        onCreateBoard={handleCreateBoard}
+        onRedeemShare={handleRedeemShareInput}
+      />
+
+      <ShareModal
+        open={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        boardId={activeBoardId}
+        boardTitle={activeBoardTitle}
+        authToken={authToken}
+        role={role}
+        currentUserId={sessionStorage.getItem(SESSION_USER_ID_KEY)}
+        onRedeemShare={handleRedeemShareInput}
+      />
     </div>
   );
 }
