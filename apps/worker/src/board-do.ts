@@ -4,19 +4,30 @@ import * as syncProtocol from 'y-protocols/sync';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import {
+  AI_APPLICATIONS_MAP_NAME,
+  AiApplicationMarkerSchema,
   BoardRoleSchema,
   CreateBoardObjectInputSchema,
   CreateSnapshotInputSchema,
   UpdateBoardObjectInputSchema,
   WS_MESSAGE_AWARENESS,
   WS_MESSAGE_SYNC,
+  buildAiProposalManifest,
   canPerformBoardAction,
+  computeAiBaseY,
   createCanvasObject,
+  getAiApplicationsMap,
   getObjectsMap,
   readCanvasObject,
   readCanvasObjects,
   replaceCanvasObjects,
   updateCanvasObject,
+  validateAiCandidateTransition,
+  type AiClusterOutput,
+  type AiDiagramOutput,
+  type AiJobType,
+  type AiProposalInput,
+  type AiSummaryOutput,
   type BoardRole,
   type PersistenceDiagnostics,
   type SnapshotKind,
@@ -193,6 +204,28 @@ export class MirroBoardDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(`
       CREATE INDEX IF NOT EXISTS idx_board_snapshots_covered
         ON board_snapshots(covered_update_id DESC)
+    `);
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS ai_apply_claims (
+        job_id TEXT PRIMARY KEY,
+        claim_id TEXT NOT NULL,
+        fencing_token INTEGER NOT NULL,
+        claimed_by TEXT NOT NULL,
+        base_y REAL NOT NULL,
+        expires_at INTEGER NOT NULL,
+        confirmed_at INTEGER
+      )
+    `);
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS ai_durable_markers (
+        job_id TEXT PRIMARY KEY,
+        claim_id TEXT NOT NULL,
+        fencing_token INTEGER NOT NULL,
+        manifest_hash TEXT NOT NULL,
+        update_payload BLOB NOT NULL,
+        persisted_update_id INTEGER NOT NULL,
+        persisted_at INTEGER NOT NULL
+      )
     `);
     this.schemaReady = true;
   }
@@ -748,7 +781,572 @@ export class MirroBoardDO extends DurableObject<Env> {
       return Response.json({ diagnostics: this.getDiagnostics() });
     }
 
+    if (request.method === 'POST' && url.pathname.startsWith('/internal/ai-claims/') && url.pathname.endsWith('/acquire')) {
+      const jobId = decodeURIComponent(
+        url.pathname.slice('/internal/ai-claims/'.length, -'/acquire'.length),
+      );
+      return this.handleAcquireAiClaim(jobId, request);
+    }
+
+    if (request.method === 'POST' && url.pathname.startsWith('/internal/ai-claims/') && url.pathname.endsWith('/renew')) {
+      const jobId = decodeURIComponent(
+        url.pathname.slice('/internal/ai-claims/'.length, -'/renew'.length),
+      );
+      return this.handleRenewAiClaim(jobId, request);
+    }
+
+    if (request.method === 'POST' && url.pathname.startsWith('/internal/ai-commit/')) {
+      const jobId = decodeURIComponent(url.pathname.slice('/internal/ai-commit/'.length));
+      return this.handleCommitAiUpdate(jobId, request);
+    }
+
+    if (request.method === 'POST' && url.pathname.startsWith('/internal/ai-claims/') && url.pathname.endsWith('/confirm')) {
+      const jobId = decodeURIComponent(
+        url.pathname.slice('/internal/ai-claims/'.length, -'/confirm'.length),
+      );
+      return this.handleConfirmAiClaim(jobId, request);
+    }
+
     return Response.json({ error: 'Not found' }, { status: 404 });
+  }
+
+  private async computeObjectsSnapshotHash(doc: Y.Doc): Promise<string> {
+    const objects = readCanvasObjects(doc);
+    return sha256HexBytes(
+      new TextEncoder().encode(
+        JSON.stringify(objects.map((o) => ({ id: o.id, text: o.text, updatedAt: o.updatedAt }))),
+      ),
+    );
+  }
+
+  private getDurableMarkerRow(jobId: string): {
+    job_id: string;
+    claim_id: string;
+    fencing_token: number;
+    manifest_hash: string;
+    update_payload: ArrayBuffer;
+    persisted_update_id: number;
+    persisted_at: number;
+  } | null {
+    this.ensureSchema();
+    const row = this.ctx.storage.sql
+      .exec<{
+        job_id: string;
+        claim_id: string;
+        fencing_token: number;
+        manifest_hash: string;
+        update_payload: ArrayBuffer;
+        persisted_update_id: number;
+        persisted_at: number;
+      }>(
+        `SELECT m.* FROM ai_durable_markers m
+         INNER JOIN board_updates u ON u.id = m.persisted_update_id
+         WHERE m.job_id = ?`,
+        jobId,
+      )
+      .toArray()[0];
+    return row ?? null;
+  }
+
+  private async handleAcquireAiClaim(jobId: string, request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as {
+      userId?: string;
+      jobType?: AiJobType;
+      resultPayload?: AiClusterOutput | AiDiagramOutput | AiSummaryOutput;
+      inputSnapshotHash?: string;
+      force?: boolean;
+      leaseMs?: number;
+    } | null;
+    if (!body?.userId || !body.jobType || !body.resultPayload || !body.inputSnapshotHash) {
+      return Response.json({ error: 'Invalid claim acquire payload' }, { status: 400 });
+    }
+
+    const doc = await this.getDoc();
+    const now = Date.now();
+    const leaseMs = Math.max(1000, Math.min(60_000, body.leaseMs ?? 15_000));
+    const proposal = { type: body.jobType, result: body.resultPayload } as AiProposalInput;
+
+    const durable = this.getDurableMarkerRow(jobId);
+    if (durable) {
+      const bytes = toBinaryBytes(durable.update_payload);
+      return Response.json({
+        status: 'already_applied',
+        claimId: durable.claim_id,
+        fencingToken: Number(durable.fencing_token),
+        manifestHash: durable.manifest_hash,
+        acceptedUpdateBase64: bytes ? bytesToBase64(bytes) : '',
+      });
+    }
+
+    // Check preconditions against authoritative DO doc
+    const existingObjects = readCanvasObjects(doc);
+    const existingById = new Map(existingObjects.map((o) => [o.id, o]));
+    if (proposal.type === 'cluster') {
+      for (const c of proposal.result.clusters) {
+        for (const nId of c.noteIds) {
+          const note = existingById.get(nId);
+          if (!note || note.type !== 'sticky') {
+            return Response.json(
+              { status: 'integrity_error', integrityError: true, error: `Missing sticky note ${nId}` },
+              { status: 409 },
+            );
+          }
+        }
+      }
+    }
+
+    if (!body.force) {
+      const currentHash = await this.computeObjectsSnapshotHash(doc);
+      if (currentHash !== body.inputSnapshotHash) {
+        return Response.json(
+          { status: 'stale', stale: true, error: 'Board changed since preview was generated' },
+          { status: 409 },
+        );
+      }
+    }
+
+    const baseY = computeAiBaseY(existingObjects);
+    const manifest = buildAiProposalManifest(jobId, proposal, baseY);
+    for (const spec of manifest.createdSpecs) {
+      if (spec.id && existingById.has(spec.id)) {
+        return Response.json(
+          {
+            status: 'integrity_error',
+            integrityError: true,
+            error: `Deterministic object ID collision for ${spec.id}`,
+          },
+          { status: 409 },
+        );
+      }
+    }
+
+    const existingMarker = getAiApplicationsMap(doc).get(jobId);
+    if (existingMarker !== undefined) {
+      return Response.json(
+        {
+          status: 'integrity_error',
+          integrityError: true,
+          error: 'In-memory application marker exists without durable SQLite record',
+        },
+        { status: 409 },
+      );
+    }
+
+    const claimId = crypto.randomUUID();
+    const expiresAt = now + leaseMs;
+    const txResult = this.ctx.storage.transactionSync(() => {
+      this.ensureSchema();
+      const row = this.ctx.storage.sql
+        .exec<{
+          claim_id: string;
+          fencing_token: number;
+          expires_at: number;
+          confirmed_at: number | null;
+        }>('SELECT claim_id, fencing_token, expires_at, confirmed_at FROM ai_apply_claims WHERE job_id = ?', jobId)
+        .toArray()[0];
+
+      if (row && row.confirmed_at !== null) {
+        return { conflict: 'already_confirmed' as const };
+      }
+      if (row && Number(row.expires_at) >= now) {
+        return {
+          conflict: 'in_progress' as const,
+          retryAfterMs: Math.max(100, Number(row.expires_at) - now),
+        };
+      }
+
+      const nextToken = row ? Number(row.fencing_token) + 1 : 1;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO ai_apply_claims (job_id, claim_id, fencing_token, claimed_by, base_y, expires_at, confirmed_at)
+         VALUES (?, ?, ?, ?, ?, ?, NULL)
+         ON CONFLICT(job_id) DO UPDATE SET
+           claim_id = excluded.claim_id,
+           fencing_token = excluded.fencing_token,
+           claimed_by = excluded.claimed_by,
+           base_y = excluded.base_y,
+           expires_at = excluded.expires_at,
+           confirmed_at = NULL`,
+        jobId,
+        claimId,
+        nextToken,
+        body.userId,
+        baseY,
+        expiresAt,
+      );
+      return { conflict: null, fencingToken: nextToken };
+    });
+
+    if (txResult.conflict === 'in_progress') {
+      return Response.json(
+        {
+          status: 'in_progress',
+          inProgress: true,
+          retryAfterMs: txResult.retryAfterMs,
+          error: 'AI job application already in progress',
+        },
+        { status: 409 },
+      );
+    }
+    if (txResult.conflict === 'already_confirmed') {
+      return Response.json(
+        { status: 'already_confirmed', error: 'AI job has already been confirmed' },
+        { status: 409 },
+      );
+    }
+
+    return Response.json({
+      status: 'prepared',
+      claimId,
+      fencingToken: txResult.fencingToken,
+      baseY,
+      expiresAt,
+    });
+  }
+
+  private async handleRenewAiClaim(jobId: string, request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as {
+      claimId?: string;
+      fencingToken?: number;
+      leaseMs?: number;
+    } | null;
+    if (!body?.claimId || typeof body.fencingToken !== 'number') {
+      return Response.json({ error: 'Invalid claim renew payload' }, { status: 400 });
+    }
+    const now = Date.now();
+    const leaseMs = Math.max(1000, Math.min(60_000, body.leaseMs ?? 15_000));
+    const expiresAt = now + leaseMs;
+
+    const renewed = this.ctx.storage.transactionSync(() => {
+      this.ensureSchema();
+      const res = this.ctx.storage.sql.exec(
+        `UPDATE ai_apply_claims
+         SET expires_at = ?
+         WHERE job_id = ? AND claim_id = ? AND fencing_token = ? AND confirmed_at IS NULL AND expires_at >= ?`,
+        expiresAt,
+        jobId,
+        body.claimId,
+        body.fencingToken,
+        now,
+      );
+      return res.rowsWritten > 0;
+    });
+
+    if (!renewed) {
+      return Response.json(
+        { claimExpired: true, error: 'Application claim expired or superseded' },
+        { status: 409 },
+      );
+    }
+    return Response.json({ ok: true, expiresAt });
+  }
+
+  private async handleCommitAiUpdate(jobId: string, request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as {
+      claimId?: string;
+      fencingToken?: number;
+      updateBase64?: string;
+      jobType?: AiJobType;
+      resultPayload?: AiClusterOutput | AiDiagramOutput | AiSummaryOutput;
+      inputSnapshotHash?: string;
+      force?: boolean;
+      authenticatedUserId?: string;
+      originWsConnectionId?: string;
+      faultPoint?: 'in_sqlite' | 'after_sqlite_before_doc';
+    } | null;
+
+    if (
+      !body?.claimId ||
+      typeof body.fencingToken !== 'number' ||
+      !body.updateBase64 ||
+      !body.jobType ||
+      !body.resultPayload ||
+      !body.inputSnapshotHash ||
+      !body.authenticatedUserId
+    ) {
+      return Response.json({ error: 'Invalid commit payload' }, { status: 400 });
+    }
+
+    let updateBytes: Uint8Array;
+    try {
+      updateBytes = base64ToBytes(body.updateBase64);
+    } catch {
+      return Response.json({ error: 'Invalid base64 update payload' }, { status: 400 });
+    }
+
+    // Idempotent retry for lost HTTP response on an already committed durable marker
+    const existingDurable = this.getDurableMarkerRow(jobId);
+    if (existingDurable) {
+      if (
+        existingDurable.claim_id === body.claimId &&
+        Number(existingDurable.fencing_token) === body.fencingToken
+      ) {
+        const persistedBytes = toBinaryBytes(existingDurable.update_payload);
+        return Response.json({
+          ok: true,
+          alreadyCommitted: true,
+          persistedUpdateId: Number(existingDurable.persisted_update_id),
+          acceptedUpdateBase64: persistedBytes ? bytesToBase64(persistedBytes) : body.updateBase64,
+        });
+      }
+      return Response.json(
+        { claimExpired: true, error: 'Job already committed by a different claim' },
+        { status: 409 },
+      );
+    }
+
+    const doDoc = await this.getDoc();
+    const now = Date.now();
+
+    // Check claim before candidate validation
+    this.ensureSchema();
+    const claimRow = this.ctx.storage.sql
+      .exec<{
+        claim_id: string;
+        fencing_token: number;
+        base_y: number;
+        expires_at: number;
+        confirmed_at: number | null;
+      }>('SELECT claim_id, fencing_token, base_y, expires_at, confirmed_at FROM ai_apply_claims WHERE job_id = ?', jobId)
+      .toArray()[0];
+
+    if (
+      !claimRow ||
+      claimRow.claim_id !== body.claimId ||
+      Number(claimRow.fencing_token) !== body.fencingToken ||
+      claimRow.confirmed_at !== null ||
+      Number(claimRow.expires_at) < now
+    ) {
+      return Response.json(
+        { claimExpired: true, error: 'Application claim expired or superseded' },
+        { status: 409 },
+      );
+    }
+
+    // Revalidate commit-time board preconditions
+    const proposal = { type: body.jobType, result: body.resultPayload } as AiProposalInput;
+    const existingById = new Map(readCanvasObjects(doDoc).map((o) => [o.id, o]));
+    if (proposal.type === 'cluster') {
+      for (const c of proposal.result.clusters) {
+        for (const nId of c.noteIds) {
+          const note = existingById.get(nId);
+          if (!note || note.type !== 'sticky') {
+            return Response.json(
+              { integrityError: true, error: `Missing sticky note ${nId}` },
+              { status: 409 },
+            );
+          }
+        }
+      }
+    }
+    if (!body.force) {
+      const currentHash = await this.computeObjectsSnapshotHash(doDoc);
+      if (currentHash !== body.inputSnapshotHash) {
+        return Response.json(
+          { stale: true, error: 'Board changed since preview was generated' },
+          { status: 409 },
+        );
+      }
+    }
+
+    // Isolated candidate Y.Doc validation (never mutates doDoc)
+    const manifest = buildAiProposalManifest(jobId, proposal, Number(claimRow.base_y));
+    const candidateDoc = new Y.Doc();
+    try {
+      Y.applyUpdate(candidateDoc, Y.encodeStateAsUpdate(doDoc));
+      try {
+        Y.applyUpdate(candidateDoc, updateBytes);
+      } catch {
+        return Response.json({ error: 'Malformed Yjs update payload' }, { status: 400 });
+      }
+      const validationError = validateAiCandidateTransition(
+        doDoc,
+        candidateDoc,
+        manifest,
+        body.fencingToken,
+      );
+      if (validationError) {
+        return Response.json(
+          { integrityError: true, error: validationError },
+          { status: 409 },
+        );
+      }
+    } finally {
+      candidateDoc.destroy();
+    }
+
+    // Synchronous atomic SQLite transaction (never touches doDoc inside transactionSync)
+    let persistedUpdateId: number;
+    try {
+      const commitNow = Date.now();
+      persistedUpdateId = this.ctx.storage.transactionSync(() => {
+        this.ensureSchema();
+        const freshClaim = this.ctx.storage.sql
+          .exec<{
+            claim_id: string;
+            fencing_token: number;
+            expires_at: number;
+            confirmed_at: number | null;
+          }>(
+            'SELECT claim_id, fencing_token, expires_at, confirmed_at FROM ai_apply_claims WHERE job_id = ?',
+            jobId,
+          )
+          .toArray()[0];
+        if (
+          !freshClaim ||
+          freshClaim.claim_id !== body.claimId ||
+          Number(freshClaim.fencing_token) !== body.fencingToken ||
+          freshClaim.confirmed_at !== null ||
+          Number(freshClaim.expires_at) < commitNow
+        ) {
+          throw new Error('CLAIM_EXPIRED');
+        }
+
+        this.ctx.storage.sql.exec(
+          'INSERT INTO board_updates (update_payload, created_at, schema_version) VALUES (?, ?, ?)',
+          updateBytes,
+          commitNow,
+          CURRENT_SCHEMA_VERSION,
+        );
+        const idRow = this.ctx.storage.sql
+          .exec<{ id: number }>('SELECT last_insert_rowid() AS id')
+          .toArray()[0];
+        const rowId = Number(idRow?.id ?? 0);
+
+        this.ctx.storage.sql.exec(
+          `INSERT INTO ai_durable_markers (job_id, claim_id, fencing_token, manifest_hash, update_payload, persisted_update_id, persisted_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          jobId,
+          body.claimId,
+          body.fencingToken,
+          manifest.manifestHash,
+          updateBytes,
+          rowId,
+          commitNow,
+        );
+
+        if (body.faultPoint === 'in_sqlite') {
+          throw new Error('SIMULATED_SQLITE_FAILURE');
+        }
+        return rowId;
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'SQLite commit failed';
+      if (msg === 'CLAIM_EXPIRED') {
+        return Response.json(
+          { claimExpired: true, error: 'Application claim expired or superseded' },
+          { status: 409 },
+        );
+      }
+      return Response.json({ error: msg }, { status: 500 });
+    }
+
+    // Apply to authoritative in-memory Y.Doc only AFTER SQLite commit succeeds
+    try {
+      if (body.faultPoint === 'after_sqlite_before_doc') {
+        throw new Error('SIMULATED_IN_MEMORY_DOC_FAILURE');
+      }
+      Y.applyUpdate(doDoc, updateBytes, RESTORE_ORIGIN);
+    } catch (err) {
+      // Invalidate in-memory Y.Doc so next getDoc() reconstructs from committed SQLite state
+      if (this.doc === doDoc) {
+        this.doc = null;
+      }
+      doDoc.destroy();
+      const msg = err instanceof Error ? err.message : 'In-memory integration failed';
+      return Response.json({ error: msg, recoverableFromSqlite: true }, { status: 500 });
+    }
+
+    // Broadcast to all other authenticated clients (never trust spoofed originWsConnectionId)
+    const wsEncoder = encoding.createEncoder();
+    encoding.writeVarUint(wsEncoder, WS_MESSAGE_SYNC);
+    syncProtocol.writeUpdate(wsEncoder, updateBytes);
+    const wsPayload = encoding.toUint8Array(wsEncoder);
+
+    for (const client of this.ctx.getWebSockets()) {
+      const att = client.deserializeAttachment() as SocketAttachment | null;
+      if (
+        body.originWsConnectionId &&
+        att &&
+        att.sessionId === body.originWsConnectionId &&
+        att.userId === body.authenticatedUserId
+      ) {
+        continue;
+      }
+      try {
+        client.send(wsPayload);
+      } catch {
+        // Closed sockets cleaned up on close/error.
+      }
+    }
+
+    return Response.json({
+      ok: true,
+      persistedUpdateId,
+      acceptedUpdateBase64: body.updateBase64,
+    });
+  }
+
+  private async handleConfirmAiClaim(jobId: string, request: Request): Promise<Response> {
+    const body = (await request.json().catch(() => null)) as {
+      claimId?: string;
+      fencingToken?: number;
+      jobType?: AiJobType;
+      resultPayload?: AiClusterOutput | AiDiagramOutput | AiSummaryOutput;
+    } | null;
+    if (!body?.claimId || typeof body.fencingToken !== 'number' || !body.jobType || !body.resultPayload) {
+      return Response.json({ error: 'Invalid confirm payload' }, { status: 400 });
+    }
+
+    const durable = this.getDurableMarkerRow(jobId);
+    if (!durable) {
+      return Response.json(
+        { pendingSync: true, error: 'Application marker not yet durably persisted' },
+        { status: 409 },
+      );
+    }
+
+    this.ensureSchema();
+    const claimRow = this.ctx.storage.sql
+      .exec<{
+        claim_id: string;
+        fencing_token: number;
+        base_y: number;
+        confirmed_at: number | null;
+      }>('SELECT claim_id, fencing_token, base_y, confirmed_at FROM ai_apply_claims WHERE job_id = ?', jobId)
+      .toArray()[0];
+
+    if (
+      !claimRow ||
+      claimRow.claim_id !== body.claimId ||
+      Number(claimRow.fencing_token) !== body.fencingToken
+    ) {
+      return Response.json(
+        { claimExpired: true, error: 'Application claim expired or superseded' },
+        { status: 409 },
+      );
+    }
+
+    const proposal = { type: body.jobType, result: body.resultPayload } as AiProposalInput;
+    const expectedManifest = buildAiProposalManifest(jobId, proposal, Number(claimRow.base_y));
+    if (durable.manifest_hash !== expectedManifest.manifestHash) {
+      return Response.json(
+        { integrityError: true, error: 'Durable marker manifest hash mismatch' },
+        { status: 409 },
+      );
+    }
+
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `UPDATE ai_apply_claims SET confirmed_at = COALESCE(confirmed_at, ?) WHERE job_id = ? AND claim_id = ? AND fencing_token = ?`,
+        now,
+        jobId,
+        body.claimId,
+        body.fencingToken,
+      );
+    });
+
+    return Response.json({ ok: true, alreadyConfirmed: claimRow.confirmed_at !== null });
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -780,6 +1378,13 @@ export class MirroBoardDO extends DurableObject<Env> {
 
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(attachment);
+    server.send(
+      JSON.stringify({
+        type: 'connection',
+        wsConnectionId: attachment.sessionId,
+        role,
+      }),
+    );
 
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, WS_MESSAGE_SYNC);
@@ -823,6 +1428,18 @@ export class MirroBoardDO extends DurableObject<Env> {
         if (isWriteSync && !canPerformBoardAction(attachment.role, 'edit')) {
           ws.send(JSON.stringify({ error: 'Forbidden: read-only role cannot mutate board' }));
           return;
+        }
+
+        if (isWriteSync) {
+          const guardDecoder = decoding.createDecoder(data);
+          decoding.readVarUint(guardDecoder);
+          decoding.readVarUint(guardDecoder);
+          const rawUpdate = decoding.readVarUint8Array(guardDecoder);
+          const guardError = this.validateWsMarkerGuard(doc, rawUpdate);
+          if (guardError) {
+            ws.send(JSON.stringify({ error: guardError }));
+            return;
+          }
         }
 
         const encoder = encoding.createEncoder();
@@ -928,4 +1545,77 @@ export class MirroBoardDO extends DurableObject<Env> {
       }
     }
   }
+
+  private validateWsMarkerGuard(doc: Y.Doc, rawUpdate: Uint8Array): string | null {
+    let decoded: ReturnType<typeof Y.decodeUpdate>;
+    try {
+      decoded = Y.decodeUpdate(rawUpdate);
+    } catch {
+      return null;
+    }
+
+    for (const struct of decoded.structs) {
+      const parent = (struct as { parent?: unknown }).parent;
+      if (parent !== AI_APPLICATIONS_MAP_NAME) {
+        continue;
+      }
+      const parentSub = (struct as { parentSub?: string | null }).parentSub;
+      if (!parentSub) {
+        return 'Forbidden: aiApplications markers require fenced commit';
+      }
+      const durable = this.getDurableMarkerRow(parentSub);
+      if (!durable) {
+        return 'Forbidden: aiApplications markers require fenced commit';
+      }
+      const contentArr = (struct as { content?: { arr?: unknown[] } }).content?.arr;
+      const incoming = contentArr?.[0];
+      const parsed = AiApplicationMarkerSchema.safeParse(incoming);
+      if (
+        !parsed.success ||
+        parsed.data.jobId !== parentSub ||
+        parsed.data.manifestHash !== durable.manifest_hash ||
+        parsed.data.fencingToken !== Number(durable.fencing_token)
+      ) {
+        return 'Forbidden: aiApplications markers cannot be overwritten over WebSocket';
+      }
+    }
+
+    const dsClients = decoded.ds.clients;
+    if (dsClients.size > 0) {
+      const markersMap = getAiApplicationsMap(doc);
+      if (markersMap.size > 0) {
+        const internalMap = (markersMap as unknown as { _map?: Map<string, { id: { client: number; clock: number }; length: number }> })._map;
+        if (internalMap) {
+          for (const item of internalMap.values()) {
+            const ranges = dsClients.get(item.id.client);
+            if (!ranges) continue;
+            for (const r of ranges) {
+              if (r.clock <= item.id.clock && r.clock + r.len > item.id.clock) {
+                return 'Forbidden: aiApplications markers cannot be deleted over WebSocket';
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }

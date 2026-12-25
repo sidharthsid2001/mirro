@@ -1,6 +1,8 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import {
+  AiApplyRequestSchema,
+  AiCommitRequestSchema,
   AuthSessionInputSchema,
   BoardIdSchema,
   CreateAiJobInputSchema,
@@ -623,24 +625,153 @@ app.post('/api/boards/:boardId/ai/jobs/:jobId/apply', async (c) => {
   if (job.status !== 'completed' || !job.resultPayload) {
     return c.json({ error: 'AI job is not completed' }, 409);
   }
-  if (job.appliedAt !== null) {
-    return c.json({ error: 'AI job has already been applied' }, 409);
+
+  const rawBody: unknown = await c.req.json().catch(() => ({}));
+  const parsed = AiApplyRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid apply request payload' }, 400);
   }
 
-  const body = (await c.req.json().catch(() => ({}))) as { force?: boolean };
-  const objects = await fetchBoardObjects(c.env, authorized.boardId);
-  const currentHash = await sha256Hex(
-    JSON.stringify(objects.map((o) => ({ id: o.id, text: o.text, updatedAt: o.updatedAt }))),
+  const stub = getBoardStub(c.env, authorized.boardId);
+  const { phase, force, claimId, fencingToken } = parsed.data;
+
+  if (phase === 'prepare') {
+    const doRes = await stub.fetch(
+      new Request(`https://internal.do/internal/ai-claims/${encodeURIComponent(job.id)}/acquire`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-mirro-internal': '1' },
+        body: JSON.stringify({
+          userId: authorized.auth.userId,
+          jobType: job.type,
+          resultPayload: job.resultPayload,
+          inputSnapshotHash: job.inputSnapshotHash,
+          force: force === true,
+        }),
+      }),
+    );
+    const doData = (await doRes.json()) as Record<string, unknown>;
+    if (!doRes.ok) {
+      return c.json(doData, doRes.status as 400 | 409 | 500);
+    }
+
+    if (doData.status === 'already_applied') {
+      if (job.appliedAt === null) {
+        await markAiJobApplied(c.env.DB, authorized.boardId, job.id);
+        return c.json({
+          ok: true,
+          alreadyApplied: true,
+          jobId: job.id,
+          claimId: doData.claimId,
+          fencingToken: doData.fencingToken,
+          acceptedUpdateBase64: doData.acceptedUpdateBase64,
+        });
+      }
+      return c.json({
+        ok: true,
+        alreadyConfirmed: true,
+        jobId: job.id,
+        claimId: doData.claimId,
+        fencingToken: doData.fencingToken,
+        acceptedUpdateBase64: doData.acceptedUpdateBase64,
+      });
+    }
+
+    return c.json({
+      ok: true,
+      phase: 'prepared',
+      jobId: job.id,
+      claimId: doData.claimId,
+      fencingToken: doData.fencingToken,
+      baseY: doData.baseY,
+      expiresAt: doData.expiresAt,
+    });
+  }
+
+  if (!claimId || typeof fencingToken !== 'number') {
+    return c.json({ error: 'claimId and fencingToken are required' }, 400);
+  }
+
+  if (phase === 'renew') {
+    const doRes = await stub.fetch(
+      new Request(`https://internal.do/internal/ai-claims/${encodeURIComponent(job.id)}/renew`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-mirro-internal': '1' },
+        body: JSON.stringify({ claimId, fencingToken }),
+      }),
+    );
+    const doData = (await doRes.json()) as Record<string, unknown>;
+    return c.json(doData, doRes.status as 200 | 400 | 409 | 500);
+  }
+
+  // phase === 'confirm'
+  const doRes = await stub.fetch(
+    new Request(`https://internal.do/internal/ai-claims/${encodeURIComponent(job.id)}/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-mirro-internal': '1' },
+      body: JSON.stringify({
+        claimId,
+        fencingToken,
+        jobType: job.type,
+        resultPayload: job.resultPayload,
+      }),
+    }),
   );
-  if (!body.force && currentHash !== job.inputSnapshotHash) {
-    return c.json({ error: 'Board changed since preview was generated', stale: true }, 409);
+  const doData = (await doRes.json()) as Record<string, unknown>;
+  if (!doRes.ok) {
+    return c.json(doData, doRes.status as 400 | 409 | 500);
   }
 
   const marked = await markAiJobApplied(c.env.DB, authorized.boardId, job.id);
   if (!marked) {
-    return c.json({ error: 'AI job was already applied' }, 409);
+    const refreshed = await getAiJobById(c.env.DB, authorized.boardId, job.id);
+    if (refreshed && refreshed.appliedAt !== null) {
+      return c.json({ ok: true, jobId: job.id, alreadyConfirmed: true });
+    }
+    return c.json({ error: 'Unable to confirm AI job in database' }, 409);
   }
+
   return c.json({ ok: true, jobId: job.id });
+});
+
+app.post('/api/boards/:boardId/ai/jobs/:jobId/commit', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'edit');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const job = await getAiJobById(c.env.DB, authorized.boardId, c.req.param('jobId'));
+  if (!job) {
+    return c.json({ error: 'AI job not found' }, 404);
+  }
+  if (job.status !== 'completed' || !job.resultPayload) {
+    return c.json({ error: 'AI job is not completed' }, 409);
+  }
+
+  const rawBody: unknown = await c.req.json().catch(() => null);
+  const parsed = AiCommitRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid commit payload' }, 400);
+  }
+
+  const stub = getBoardStub(c.env, authorized.boardId);
+  const doRes = await stub.fetch(
+    new Request(`https://internal.do/internal/ai-commit/${encodeURIComponent(job.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-mirro-internal': '1' },
+      body: JSON.stringify({
+        claimId: parsed.data.claimId,
+        fencingToken: parsed.data.fencingToken,
+        updateBase64: parsed.data.updateBase64,
+        jobType: job.type,
+        resultPayload: job.resultPayload,
+        inputSnapshotHash: job.inputSnapshotHash,
+        force: parsed.data.force === true,
+        authenticatedUserId: authorized.auth.userId,
+        originWsConnectionId: parsed.data.originWsConnectionId,
+      }),
+    }),
+  );
+  const doData = (await doRes.json()) as Record<string, unknown>;
+  return c.json(doData, doRes.status as 200 | 400 | 409 | 500);
 });
 
 // --- Auth, Workspaces, Boards & Share Links ---

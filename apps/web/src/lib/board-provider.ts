@@ -53,6 +53,7 @@ export class MirroBoardProvider {
   readonly undoManager: Y.UndoManager;
 
   private ws: WebSocket | null = null;
+  private wsConnectionId: string | null = null;
   private status: ConnectionStatus = 'unauthenticated';
   private role: BoardRole | null = null;
   private authError: string | null = null;
@@ -126,6 +127,16 @@ export class MirroBoardProvider {
 
   isManualOffline(): boolean {
     return this.manualOffline;
+  }
+
+  getWsConnectionId(): string | null {
+    return this.wsConnectionId;
+  }
+
+  applyAcceptedAiUpdate(updateBytes: Uint8Array): void {
+    this.stopCapturing();
+    Y.applyUpdate(this.doc, updateBytes, LOCAL_EDIT_ORIGIN);
+    this.stopCapturing();
   }
 
   onStatusChange(listener: (status: ConnectionStatus) => void): () => void {
@@ -370,6 +381,17 @@ export class MirroBoardProvider {
     });
 
     ws.addEventListener('message', (event) => {
+      if (typeof event.data === 'string') {
+        try {
+          const parsed = JSON.parse(event.data) as { type?: string; wsConnectionId?: string };
+          if (parsed.type === 'connection' && typeof parsed.wsConnectionId === 'string') {
+            this.wsConnectionId = parsed.wsConnectionId;
+          }
+        } catch {
+          // Ignore non-JSON control messages.
+        }
+        return;
+      }
       if (!(event.data instanceof ArrayBuffer)) {
         return;
       }
@@ -396,6 +418,7 @@ export class MirroBoardProvider {
     ws.addEventListener('close', () => {
       if (this.ws === ws) {
         this.ws = null;
+        this.wsConnectionId = null;
       }
       if (this.status === 'auth_error' || this.status === 'unauthenticated') {
         return;

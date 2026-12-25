@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import * as Y from 'yjs';
 import {
   LOCAL_EDIT_ORIGIN,
   applyAiProposalToDoc,
@@ -7,11 +8,29 @@ import {
   type AiDiagramOutput,
   type AiJobRecord,
   type AiJobType,
+  type AiProposalInput,
   type AiSummaryOutput,
   type BoardRole,
   type CanvasObject,
 } from '@mirro/shared';
 import type { MirroBoardProvider } from '../lib/board-provider';
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 interface AiFacilitatorPanelProps {
   boardId: string;
@@ -110,8 +129,17 @@ export function AiFacilitatorPanel({
     }
     setApplying(true);
     setError(null);
+
+    const proposal: AiProposalInput =
+      job.type === 'cluster'
+        ? { type: 'cluster', result: job.resultPayload as AiClusterOutput }
+        : job.type === 'diagram'
+          ? { type: 'diagram', result: job.resultPayload as AiDiagramOutput }
+          : { type: 'summary', result: job.resultPayload as AiSummaryOutput };
+
+    let renewTimer: number | null = null;
     try {
-      const res = await fetch(
+      const prepRes = await fetch(
         `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(job.id)}/apply`,
         {
           method: 'POST',
@@ -119,40 +147,121 @@ export function AiFacilitatorPanel({
             Authorization: `Bearer ${authToken}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ force }),
+          body: JSON.stringify({ phase: 'prepare', force }),
         },
       );
-      const data = (await res.json()) as { ok?: boolean; error?: string; stale?: boolean };
-      if (res.status === 409 && data.stale) {
+      const prepData = (await prepRes.json()) as {
+        ok?: boolean;
+        error?: string;
+        stale?: boolean;
+        alreadyApplied?: boolean;
+        alreadyConfirmed?: boolean;
+        acceptedUpdateBase64?: string;
+        claimId?: string;
+        fencingToken?: number;
+        baseY?: number;
+      };
+      if (prepRes.status === 409 && prepData.stale) {
         setStaleWarning(true);
         setError('Board changed since this preview was generated.');
         return;
       }
-      if (!res.ok) {
-        throw new Error(data.error ?? `Apply failed (HTTP ${res.status})`);
+      if (!prepRes.ok) {
+        throw new Error(prepData.error ?? `Apply prepare failed (HTTP ${prepRes.status})`);
       }
 
-      provider.stopCapturing();
-      if (job.type === 'cluster') {
-        applyAiProposalToDoc(
-          provider.doc,
-          { type: 'cluster', result: job.resultPayload as AiClusterOutput },
-          LOCAL_EDIT_ORIGIN,
-        );
-      } else if (job.type === 'diagram') {
-        applyAiProposalToDoc(
-          provider.doc,
-          { type: 'diagram', result: job.resultPayload as AiDiagramOutput },
-          LOCAL_EDIT_ORIGIN,
-        );
-      } else {
-        applyAiProposalToDoc(
-          provider.doc,
-          { type: 'summary', result: job.resultPayload as AiSummaryOutput },
-          LOCAL_EDIT_ORIGIN,
-        );
+      if ((prepData.alreadyApplied || prepData.alreadyConfirmed) && prepData.acceptedUpdateBase64) {
+        provider.applyAcceptedAiUpdate(base64ToBytes(prepData.acceptedUpdateBase64));
+        setStaleWarning(false);
+        setJob({ ...job, appliedAt: Date.now() });
+        setNotice('Applied to canvas as editable Yjs objects (Ctrl+Z to undo).');
+        return;
       }
-      provider.stopCapturing();
+
+      const claimId = prepData.claimId;
+      const fencingToken = prepData.fencingToken;
+      if (!claimId || typeof fencingToken !== 'number') {
+        throw new Error('Server did not issue a valid application claim.');
+      }
+
+      renewTimer = window.setInterval(() => {
+        void fetch(
+          `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(job.id)}/apply`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ phase: 'renew', claimId, fencingToken }),
+          },
+        ).catch(() => {});
+      }, 5000);
+
+      const tempDoc = new Y.Doc();
+      let stagedUpdateBase64 = '';
+      try {
+        Y.applyUpdate(tempDoc, Y.encodeStateAsUpdate(provider.doc));
+        const baseSv = Y.encodeStateVector(tempDoc);
+        applyAiProposalToDoc(tempDoc, proposal, LOCAL_EDIT_ORIGIN, {
+          jobId: job.id,
+          fencingToken,
+          baseY: prepData.baseY,
+        });
+        stagedUpdateBase64 = bytesToBase64(Y.encodeStateAsUpdate(tempDoc, baseSv));
+      } finally {
+        tempDoc.destroy();
+      }
+
+      const commitRes = await fetch(
+        `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(job.id)}/commit`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            claimId,
+            fencingToken,
+            updateBase64: stagedUpdateBase64,
+            force,
+            originWsConnectionId: provider.getWsConnectionId() ?? undefined,
+          }),
+        },
+      );
+      const commitData = (await commitRes.json()) as {
+        ok?: boolean;
+        error?: string;
+        stale?: boolean;
+        acceptedUpdateBase64?: string;
+      };
+      if (commitRes.status === 409 && commitData.stale) {
+        setStaleWarning(true);
+        setError('Board changed since this preview was generated.');
+        return;
+      }
+      if (!commitRes.ok || !commitData.acceptedUpdateBase64) {
+        throw new Error(commitData.error ?? `Fenced commit failed (HTTP ${commitRes.status})`);
+      }
+
+      provider.applyAcceptedAiUpdate(base64ToBytes(commitData.acceptedUpdateBase64));
+
+      const confirmRes = await fetch(
+        `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(job.id)}/apply`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ phase: 'confirm', claimId, fencingToken }),
+        },
+      );
+      if (!confirmRes.ok) {
+        const confirmData = (await confirmRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(confirmData.error ?? `Apply confirm failed (HTTP ${confirmRes.status})`);
+      }
 
       setStaleWarning(false);
       setJob({ ...job, appliedAt: Date.now() });
@@ -160,6 +269,9 @@ export function AiFacilitatorPanel({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to apply AI result');
     } finally {
+      if (renewTimer !== null) {
+        window.clearInterval(renewTimer);
+      }
       setApplying(false);
     }
   };

@@ -288,6 +288,38 @@ export const AiJobRecordSchema = z.object({
 });
 export type AiJobRecord = z.infer<typeof AiJobRecordSchema>;
 
+export const AiApplicationMarkerSchema = z.object({
+  schemaVersion: z.literal(1),
+  jobId: z.string().min(1).max(128),
+  proposalType: AiJobTypeSchema,
+  manifestHash: z.string().min(16).max(128),
+  fencingToken: z.number().int().positive(),
+  createdIds: z.array(z.string().min(1).max(128)),
+  repositionedNoteIds: z.array(z.string().min(1).max(128)),
+  appliedAt: z.number().int().nonnegative(),
+});
+export type AiApplicationMarker = z.infer<typeof AiApplicationMarkerSchema>;
+
+export const AiApplyPhaseSchema = z.enum(['prepare', 'renew', 'confirm']);
+export type AiApplyPhase = z.infer<typeof AiApplyPhaseSchema>;
+
+export const AiApplyRequestSchema = z.object({
+  phase: AiApplyPhaseSchema.default('prepare'),
+  force: z.boolean().optional(),
+  claimId: z.string().min(1).max(128).optional(),
+  fencingToken: z.number().int().positive().optional(),
+});
+export type AiApplyRequest = z.infer<typeof AiApplyRequestSchema>;
+
+export const AiCommitRequestSchema = z.object({
+  claimId: z.string().min(1).max(128),
+  fencingToken: z.number().int().positive(),
+  updateBase64: z.string().min(1).max(512_000),
+  force: z.boolean().optional(),
+  originWsConnectionId: z.string().min(1).max(128).optional(),
+});
+export type AiCommitRequest = z.infer<typeof AiCommitRequestSchema>;
+
 /**
  * Exact response contract for POST /api/eval/session.
  */
