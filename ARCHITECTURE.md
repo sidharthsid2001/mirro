@@ -47,6 +47,8 @@ flowchart TD
 
 - **`board_updates`:** `id` (INTEGER PK AUTOINCREMENT), `update_payload` (BLOB), `created_at` (INTEGER), `schema_version` (INTEGER)
 - **`board_snapshots`:** `id` (TEXT PK), `snapshot_payload` (BLOB), `state_vector` (BLOB), `schema_version` (INTEGER), `checksum` (TEXT), `covered_update_id` (INTEGER), `kind` (`automatic|manual`), `status` (`pending|ready|failed`), `label` (TEXT), `created_by` (TEXT), `created_at` (INTEGER)
+- **`ai_apply_claims`:** `job_id` (TEXT PK), `claim_id` (TEXT), `fencing_token` (INTEGER), `claimed_by` (TEXT), `base_y` (REAL), `expires_at` (INTEGER), `confirmed_at` (INTEGER, nullable)
+- **`ai_durable_markers`:** `job_id` (TEXT PK), `claim_id` (TEXT), `fencing_token` (INTEGER), `manifest_hash` (TEXT), `update_payload` (BLOB), `persisted_update_id` (INTEGER), `persisted_at` (INTEGER)
 
 ---
 
@@ -75,21 +77,27 @@ flowchart TD
 
 ---
 
-## 5. AI Facilitator Workflow
+## 5. AI Facilitator & Fenced Recovery Workflow
 
-1. **Job Creation (`POST /api/boards/:boardId/ai/jobs`):** Requires `edit` role, enforces per-board rate limits (`10` jobs / `60 s`), validates input with `CreateAiJobInputSchema`, hashes the current board state (`inputSnapshotHash`), inserts an `ai_jobs` row, and schedules execution in `c.executionCtx.waitUntil(...)`.
-2. **Provider Execution:** `resolveAiProvider(env)` selects `GeminiAiProvider` (`AI_PROVIDER=gemini`, `AI_MODEL=gemini-3.5-flash-lite`, Interactions API with JSON schema) or `StubAiProvider` (`AI_PROVIDER=stub`). Responses are validated against `AiClusterOutputSchema`, `AiDiagramOutputSchema`, or `AiSummaryOutputSchema`.
-3. **Polling & Proposal Application:** Clients poll `GET /api/boards/:boardId/ai/jobs/:jobId`. On `completed`, `POST /api/boards/:boardId/ai/jobs/:jobId/apply` verifies `applied_at IS NULL` and `inputSnapshotHash` (unless `force: true`), marks the job applied, and the client executes `applyAiProposalToDoc(provider.doc, proposal, LOCAL_EDIT_ORIGIN)` so AI outputs become normal, synced, undoable Yjs objects.
+1. **Job Creation (`POST /api/boards/:boardId/ai/jobs`):** Requires `edit` role, enforces per-board rate limits (`10` jobs / `60 s`), validates input with `CreateAiJobInputSchema`, hashes current board objects (`inputSnapshotHash`), inserts an `ai_jobs` row, and executes inference in `c.executionCtx.waitUntil(...)`.
+2. **Provider Execution:** `resolveAiProvider(env)` selects `GeminiAiProvider` (`AI_PROVIDER=gemini`, `AI_MODEL=gemini-3.5-flash-lite`, Interactions API with JSON schema) or `StubAiProvider` (`AI_PROVIDER=stub`). Outputs are validated against `AiClusterOutputSchema`, `AiDiagramOutputSchema`, or `AiSummaryOutputSchema`.
+3. **Prepare & Claim (`POST /api/boards/:boardId/ai/jobs/:jobId/apply`, `phase: 'prepare'`):** Acquires a `15 s` expiring lease with monotonic `fencingToken` in DO `ai_apply_claims` (checking `inputSnapshotHash` unless `force: true`), or returns `200 { alreadyApplied / alreadyConfirmed, acceptedUpdateBase64 }` if `ai_durable_markers` already exists. Long-running clients renew via `phase: 'renew'`.
+4. **Detached Staging:** The browser clones live `Y.Doc` into an isolated temporary `Y.Doc` (no WebSocket, no `y-indexeddb`, no `UndoManager`), runs `applyAiProposalToDoc` using deterministic hashed IDs (`deriveAiObjectId`) and writes the `aiApplications[jobId]` marker in one transaction, then destroys `tempDoc`.
+5. **Fenced DO Commit (`POST /api/boards/:boardId/ai/jobs/:jobId/commit`):**
+   - `MirroBoardDO` validates the untrusted `updateBase64` on an isolated `candidateDoc` against the canonical manifest (`validateAiCandidateTransition`) derived from trusted D1 `job.resultPayload` + `claim.base_y`.
+   - Inside a synchronous `this.ctx.storage.transactionSync` block, DO re-validates the active claim/fencing token and atomically inserts `board_updates` + `ai_durable_markers`.
+   - Only after SQLite commit succeeds does DO integrate the update into its authoritative in-memory `Y.Doc` (invalidating `this.doc = null` to trigger `reconstructDoc()` from SQLite on any post-commit integration failure) and broadcast `WS_MESSAGE_SYNC` to all sockets except the authenticated originating connection (`attachment.sessionId === originWsConnectionId && attachment.userId === authenticatedUserId`).
+6. **Originating-Client Integration & Confirm:** The client applies the returned `acceptedUpdateBase64` via `applyAcceptedAiUpdate` (`LOCAL_EDIT_ORIGIN` bracketed by `stopCapturing()`) for single-step `UndoManager` support, then calls `POST .../apply` (`phase: 'confirm'`) to idempotently set D1 `applied_at`. Because `aiApplications` is outside `UndoManager`'s `objects`-only scope, `Undo` removes generated objects while retaining the historical marker, and `validateWsMarkerGuard` rejects unauthorized `aiApplications` mutations over ordinary `WS_MESSAGE_SYNC`.
 
-- **Comments, Indicators & Notifications (`feature/m5-comment-ux`, local):**
+- **Comments, Indicators & Notifications:**
   - `GET /api/boards/:boardId/comments/summary` executes a single indexed `GROUP BY object_id` query on D1 `comments` (`read` permission required) to return `{ counts }`, which a separate memoized `CommentIndicatorLayer` (`<Layer>`) renders as LOD-aware `CommentIndicatorBadge` pills only on visible objects with comments, keeping `CanvasObjectLayer` and all six object renderers free of comment props.
   - `NotificationsMenu` polls `GET /api/notifications` (`3.5 s`), tracks seen IDs to display in-app toast alerts only for newly arrived unread mentions, and navigates directly to the target board and object thread on click.
 
 ---
 
-## 6. Canvas Performance Architecture (Local G2 Phase 1 & 2)
+## 6. Canvas Performance Architecture (G2 Viewport Culling & LOD)
 
-_(Implemented on `feature/g2-canvas-performance-phase2` / `docs/assessment-readiness`; not yet deployed to `a4a386d` production.)_
+_(Deployed in `bb554b3`; FPS figures below are local HeadlessChrome benchmarks, not live production measurements.)_
 
 - **Viewport Culling (`apps/web/src/lib/viewport.ts`):**
   - `computeVisibleWorldBounds(viewport, size, 200)` transforms the stage bounds plus a `200 px` screen-space overscan margin into world space.
@@ -111,9 +119,9 @@ _(Implemented on `feature/g2-canvas-performance-phase2` / `docs/assessment-readi
 
 ---
 
-## 7. G1 Export & Templates Architecture (`feature/g1-export-templates`, Local)
+## 7. G1 Export & Templates Architecture
 
-_(Implemented and locally verified on `feature/g1-export-templates`; not yet deployed to `84ae822` production.)_
+_(Deployed in `bb554b3`; export and template behavior verified via automated unit tests and local HeadlessChrome verification.)_
 
 - **Complete-Board Export (`apps/web/src/lib/export.ts`):**
   - Reads the complete `objects` array rather than the viewport-culled `visibleObjects` slice and renders at full detail regardless of zoom LOD.

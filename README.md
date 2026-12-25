@@ -13,9 +13,8 @@ Distributed teams brainstorming on an infinite canvas need low-latency multi-use
 ## 2. Deployment & Branch Status
 
 - **Live Production URL:** <https://mirro-worker-production.sidharthsouparnika01-e5b.workers.dev>
-- **Currently Deployed Production Release:** Commit `a4a386d` (Cloudflare Worker version `8f86bd2f-9b2f-4aed-b968-857b7f517e1f`)
-- **Latest Local Development Commit:** `834ab84` (`feature/g2-canvas-performance-phase2`, branched here as `docs/assessment-readiness`)
-- **Important Distinction:** Workstream A (authenticated landing/onboarding UI), Workstream B (workspace/board drawer & sharing modal), and G2 Phase 1–2 (viewport culling & zoomed-out LOD optimizations) are **implemented and locally verified**, and have **not yet been deployed** to the live production URL.
+- **Deployed Production Release:** Commit `bb554b3` (Cloudflare Worker version `91ca997f-1b90-4330-a2fc-a55d7a830671`)
+- **Deployed Capabilities:** M1–M6 (including M6 fenced AI Apply & recovery), Workstreams A & B (authenticated onboarding, workspaces, sharing), M5 comment indicators & notifications, G1 (PNG/SVG/PDF export & Retrospective/User Journey templates), and G2 (viewport culling & zoom-aware LOD).
 
 ---
 
@@ -25,9 +24,10 @@ Distributed teams brainstorming on an infinite canvas need low-latency multi-use
 - **Realtime Collaboration (M3):** Yjs CRDT document synchronization over WebSockets coordinated by per-board Cloudflare Durable Objects, live collaborator presence and rAF-throttled cursors, disconnect cleanup, IndexedDB offline persistence, and automatic CRDT merge on reconnect.
 - **Authentication, Workspaces & Sharing (M1):** Lightweight session creation, workspace and board management, share-link creation/redemption/revocation, and server-enforced `owner`, `editor`, `commenter`, and `viewer` permissions.
 - **Durable Persistence & Version History (M4):** Incremental Yjs update log + checksum-verified snapshots in Durable Object SQLite, crash-safe compaction, named checkpoints, and historical restore synchronized to connected clients.
-- **Comments, Mentions & Notifications (M5):** Object-attached comment threads and replies, `@mentions` of board members (on both comments and replies), in-app unread notification polling + toast alerts, and canvas comment-count indicator badges (`feature/m5-comment-ux`, local).
-- **AI Facilitator (M6):** Asynchronous Gemini Interactions API jobs for sticky-note clustering, text-to-editable-diagram generation, and board summaries/action items, applied directly into the shared Yjs document with undo/redo support.
-- **2,000-Object Canvas Performance (G2 — Local):** Viewport culling with `200 px` overscan, memoized object layers, and 3-tier zoom-aware Level of Detail (`full`, `simplified`, `overview`) achieving ~60 FPS across `100%`, `Fit-to-content`, and `10%` minimum zoom locally.
+- **Comments, Mentions & Notifications (M5):** Object-attached comment threads and replies, `@mentions` of board members (on both comments and replies), in-app unread notification polling + toast alerts, and canvas comment-count indicator badges.
+- **AI Facilitator (M6):** Asynchronous Gemini Interactions API jobs (`gemini-3.5-flash-lite`) for sticky-note clustering, text-to-editable-diagram generation, and board summaries/action items, applied via a fenced, idempotent DO-coordinated commit protocol with single-step undo/redo.
+- **Export & Templates (G1):** Complete-board PNG, dedicated XML-escaped SVG, and auto-fitted local PDF 1.4 export, plus atomic one-step-undoable **Retrospective** (`9` objects) and **User Journey** (`34` objects) templates.
+- **2,000-Object Canvas Performance (G2 — Local Benchmark):** Viewport culling with `200 px` overscan, memoized object layers, and 3-tier zoom-aware Level of Detail (`full`, `simplified`, `overview`) achieving ~60 FPS across `100%`, `Fit-to-content`, and `10%` minimum zoom in local HeadlessChrome benchmarks.
 
 ---
 
@@ -91,11 +91,11 @@ All scripts are defined in root [package.json](./package.json):
 | `npm.cmd run format:check` | Verify Prettier formatting                                             |
 | `npm.cmd test`             | Run all Vitest unit + Cloudflare Workers integration tests             |
 
-**Verified Local Suite Results (on commit `834ab84` / current working tree):**
+**Verified Local Suite Results (on commit `bb554b3`):**
 
 - `npm.cmd run typecheck`: **PASS** (`@mirro/web`, `@mirro/worker`, `@mirro/shared`)
 - `npm.cmd run lint`: **PASS**
-- `npm.cmd test`: **PASS** (`12` test files, `70/70` tests passed)
+- `npm.cmd test`: **PASS** (`14` test files, `88/88` tests passed)
 - `npm.cmd run build`: **PASS**
 
 ---
@@ -116,12 +116,19 @@ All scripts are defined in root [package.json](./package.json):
 - **Realtime:** `POST /api/boards/:boardId/ws-ticket`, `GET /api/boards/:boardId/ws` (WebSocket upgrade)
 - **History:** `GET/POST /api/boards/:boardId/snapshots`, `POST /api/boards/:boardId/snapshots/:snapshotId/restore`
 - **Comments & Notifications:** `GET /api/boards/:boardId/comments/summary`, `GET/POST /api/boards/:boardId/objects/:objectId/comments`, `POST /api/boards/:boardId/comments/:commentId/replies`, `PATCH/DELETE /api/boards/:boardId/comments/:commentId`, `GET /api/notifications`, `POST /api/notifications/:notificationId/read`, `POST /api/notifications/read-all`
-- **AI Facilitator:** `POST /api/boards/:boardId/ai/jobs`, `GET /api/boards/:boardId/ai/jobs/:jobId`, `POST /api/boards/:boardId/ai/jobs/:jobId/apply`
+- **AI Facilitator:** `POST /api/boards/:boardId/ai/jobs`, `GET /api/boards/:boardId/ai/jobs/:jobId`, `POST /api/boards/:boardId/ai/jobs/:jobId/apply` (`prepare` / `renew` / `confirm`), `POST /api/boards/:boardId/ai/jobs/:jobId/commit`
 - **Health:** `GET /api/health`
 
 ---
 
-## 10. Authentication & Permission Model
+## 10. Authentication, Evaluator Access & Permission Model
+
+### Session Onboarding & Evaluator Access
+
+- **Interactive Application Onboarding:** Unauthenticated users enter a display name on the landing page, which calls `POST /api/auth/session` and provisions an initial workspace and board via resumable onboarding. No static passwords are used; no real bearer tokens are published in documentation.
+- **Evaluator / Automated Test Access:** When `ENABLE_EVAL_API=true` (enabled in `env.production` for assessment grading), `POST /api/eval/session` creates an isolated board and returns `{ board_id, owner_token, editor_token, commenter_token, viewer_token }`. Subsequent evaluator requests authenticate by passing `Authorization: Bearer <token>`.
+
+### Role Permission Matrix
 
 Mirro enforces four roles server-side on both HTTP routes and WebSocket ticket issuance/connections (`canPerformBoardAction` in [schemas.ts](./packages/shared/src/schemas.ts)):
 
@@ -139,13 +146,13 @@ Mirro enforces four roles server-side on both HTTP routes and WebSocket ticket i
 - **Sticky-Note Clustering (`cluster`):** Groups 2+ selected sticky notes into labeled theme frames and reorganizes notes cleanly.
 - **Text-to-Editable-Diagram (`diagram`):** Generates structured nodes, labels, and connectors from a natural-language prompt.
 - **Board Summary & Action Items (`summary`):** Synthesizes current board content into editable summary frames/sticky notes.
-- All jobs run asynchronously via Cloudflare `waitUntil`, store progress in D1 `ai_jobs`, validate outputs with Zod schemas, check `inputSnapshotHash` against concurrent edits, and apply proposals into `Y.Doc` under `LOCAL_EDIT_ORIGIN` so changes sync in real time and remain undoable (`Ctrl+Z`).
+- All jobs run asynchronously via Cloudflare `waitUntil`, store progress in D1 `ai_jobs`, validate outputs with Zod schemas, and apply proposals through a two-phase fenced recovery protocol: DO claim acquisition (`prepare`) -> detached temporary `Y.Doc` staging -> DO-validated atomic SQLite commit (`/commit`) -> originating-client `LOCAL_EDIT_ORIGIN` integration -> idempotent D1 confirmation (`confirm`). Changes sync in real time and remain single-step undoable (`Ctrl+Z`).
 
 ---
 
 ## 12. Performance Benchmark Results (Local Headless Chrome)
 
-Measured locally against `apps/web/dist` served via `wrangler dev` in `HeadlessChrome/159.0.0.0` (`1366x840`, `dpr: 1`, 16 cores / 16 GB RAM) on a **2,000-object board** (`700` sticky, `450` rect, `300` ellipse, `300` text, `150` connector, `100` frame). **Note:** These are local HeadlessChrome benchmarks on the `feature/g2-canvas-performance-phase2` (`834ab84`) and `feature/m5-comment-ux` builds, not production measurements on the deployed `a4a386d` Worker.
+Measured locally against `apps/web/dist` served via `wrangler dev --local` in `HeadlessChrome` (`16` cores / `16 GB` RAM) on a **2,000-object board**. **Note:** All 2,000-object FPS numbers below are local HeadlessChrome benchmarks, not live production measurements.
 
 | Scenario                                        | Pre-G2 Baseline (`7d2c360`)  | Isolated G2 Phase 2 (`834ab84`)                    | M5-Integrated (`feature/m5-comment-ux`)                                            |
 | ----------------------------------------------- | ---------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -162,30 +169,17 @@ Measured locally against `apps/web/dist` served via `wrangler dev` in `HeadlessC
 
 ## 13. Current Implementation Status & Limitations
 
-### Verified on Live Production (`a4a386d`)
+### Verified on Live Production (`bb554b3`, Worker `91ca997f-1b90-4330-a2fc-a55d7a830671`)
 
-- **M1:** Authentication, 4-role server-side enforcement, and anonymous WebSocket rejection passed.
-- **M2:** Creation and retrieval of all 6 canvas object types passed.
-- **M3:** 6-browser concurrent editing (`362 ms` convergence, `12/12` unique objects, `0` duplicates) and offline edit + reconnect + reload persistence passed.
-- **M4:** Production snapshot creation (`ready`), listing, viewer `403` enforcement, and owner historical restore passed. _(Crash-recovery fault-injection tests are covered separately in the local automated suite.)_
-- **M5:** Comments, replies, `@mentions`, notification delivery/read, viewer `403` enforcement, and cross-board isolation passed.
-- **M6 (Gemini):** One live production clustering job (`6d3eb807-c0ae-4377-a668-c3e02df478d1`) completed in `9.14 s` using `gemini-3.5-flash-lite` (`Proposed Clusters (1): User Onboarding and Registration (3 notes)`), and Viewer `403` was confirmed. Proposal application, post-apply Yjs sync, and undo/redo were not executed in that production run because the automation script queried `'Apply to Board'` instead of `'Apply to Canvas'`. _(Full Apply + 2-browser sync + undo/redo passed in earlier local live-Gemini verification.)_
+- **M1–M5 & Workstreams A/B:** Authenticated onboarding, workspaces, boards, 4-role share links (`owner`/`editor`/`commenter`/`viewer`), share revocation, all 6 object types, Yjs multi-client sync, DO reload recovery, M5 canvas comment indicators, mention replies, and notification toast alerts/read state passed on production.
+- **Evaluator API Contract:** `POST /api/eval/session` (`200`), `GET /api/boards/:boardId/objects` (`200`), `POST` (`201`/`403`), `PATCH` (`200`/`403`), one-time `ws-ticket` (`200`), and two-browser Yjs sync passed on production.
+- **M6 (Gemini + Fenced Recovery):** Real Gemini clustering (`gemini-3.5-flash-lite`), `Apply to Canvas` fenced commit, two-client live sync, Editor reload recovery, and single-step Undo/Redo passed on production. _(Deliberate crash/fault injection was not run against production; DO SQLite rollback, post-commit in-memory recovery, claim expiry, and WS marker guard are verified in the local Vitest suite.)_
 
-### Verified on Live Production (`84ae822`)
+### Verified Locally & in Automated Tests (`bb554b3`)
 
-- **M1–M6 & Evaluator API:** Authentication, 4-role enforcement, anonymous WebSocket rejection, `POST /api/eval/session` (`200`), `GET /api/boards/:boardId/objects` (`200`), `POST` (`201`/`403`), `PATCH` (`200`/`403`), one-time `ws-ticket` issuance, two-browser Yjs sync, Workstream A onboarding, Workstream B workspace/share UI, M5 comment indicators & mention notifications, and live Gemini clustering (`gemini-3.5-flash-lite`) are verified on production.
-
-### Verified Locally Only (`feature/g1-export-templates`, Pending Deployment)
-
-- **G1 Board Export (`apps/web/src/lib/export.ts`):**
-  - **PNG:** Offscreen full-detail Konva stage rendering of all board objects (independent of viewport culling and LOD) with safe dimension/area limits (`MAX_EXPORT_DIMENSION = 16384`, `MAX_EXPORT_AREA = 64,000,000`).
-  - **SVG:** Dedicated XML-escaped serializer (`serializeBoardToSvg`) supporting all six object types (`sticky`, `rect`, `ellipse`, `text`, `connector`, `frame`), rotation, arrowheads, and full-board `viewBox` bounds.
-  - **PDF:** Zero-dependency local PDF 1.4 generator (`buildPdfFromJpeg`) embedding high-resolution raster output fitted to A4 Portrait or Landscape pages with margins.
-- **G1 Templates (`apps/web/src/lib/templates.ts`):**
-  - **Retrospective** (`3` frames + `6` starter stickies = `9` objects) and **User Journey** (`1` frame + `9` stage/row rects + `20` stickies + `4` connectors = `34` objects).
-  - Inserted atomically inside a single `Y.Doc` transaction (`LOCAL_EDIT_ORIGIN`) with `UndoManager.stopCapturing()` so the entire template is one-step undoable/redoable, positioned non-overlapping relative to existing objects, and restricted to `owner`/`editor` roles.
-  - **UI (`apps/web/src/components/BoardActionMenus.tsx`):** Compact `Templates` and `Export` dropdown menus in the topbar with loading, completion, and error feedback.
-  - **Automated & Local Browser Verification:** `14` test files / `82` tests passing (including `tests/export-templates.test.ts`), plus local HeadlessChrome verification of PNG/SVG/PDF exports (including off-screen culled objects) and 2,000-object G2 pan/zoom (`60.8–61.0 FPS` across `100%`, `Fit`, and `10%` zoom).
+- **Automated Suite:** `14` test files, `88/88` tests passed (`typecheck`, `lint`, `test`, `build` passing).
+- **G1 Export & Templates:** Complete-board PNG, XML-escaped SVG, and auto-fitted PDF 1.4 exports (including off-screen culled objects), plus atomic one-step-undoable **Retrospective** (`9` objects) and **User Journey** (`34` objects) templates verified locally in Vitest and HeadlessChrome.
+- **G2 Performance:** Local 2,000-object HeadlessChrome pan/zoom benchmarks (`60.8–61.5 FPS` across `100%`, `Fit`, and `10%` zoom).
 
 ### Known Limitations
 
@@ -195,9 +189,10 @@ Measured locally against `apps/web/dist` served via `wrangler dev` in `HeadlessC
 
 ---
 
-## 14. AI Tool Usage Disclosure
+## 14. AI Tool Usage & Runtime AI Disclosure
 
-Google Antigravity (AI coding assistant) was used during development, testing, performance auditing, and documentation under human review and verification. All code, tests, benchmarks, and production checks were executed and verified directly against the repository and live Cloudflare environment.
+- **Development Coding Assistant:** Google Antigravity was used during development, testing, and documentation under human review, automated testing, and manual production verification.
+- **Product Runtime AI:** Live AI features in Mirro are powered by the **Google Gemini Interactions API** (`gemini-3.5-flash-lite`) via `GeminiAiProvider` (`apps/worker/src/ai-provider.ts`), while `StubAiProvider` provides deterministic offline responses for automated tests.
 
 ---
 
@@ -206,5 +201,5 @@ Google Antigravity (AI coding assistant) was used during development, testing, p
 - **Challenge:** AccioJob India AI Open Round 2
 - **Repository:** <https://github.com/sidharthsid2001/mirro>
 - **Production URL:** <https://mirro-worker-production.sidharthsouparnika01-e5b.workers.dev>
-- **Deployed Production Commit:** `a4a386d`
-- **Latest Local Feature Commit:** `834ab84` (documented on `docs/assessment-readiness`)
+- **Deployed Production Commit:** `bb554b3` (`bb554b3b15b379922b985dfa2b752d20707c855b`)
+- **Cloudflare Worker Version:** `91ca997f-1b90-4330-a2fc-a55d7a830671`
