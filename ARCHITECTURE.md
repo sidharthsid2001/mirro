@@ -81,6 +81,10 @@ flowchart TD
 2. **Provider Execution:** `resolveAiProvider(env)` selects `GeminiAiProvider` (`AI_PROVIDER=gemini`, `AI_MODEL=gemini-3.5-flash-lite`, Interactions API with JSON schema) or `StubAiProvider` (`AI_PROVIDER=stub`). Responses are validated against `AiClusterOutputSchema`, `AiDiagramOutputSchema`, or `AiSummaryOutputSchema`.
 3. **Polling & Proposal Application:** Clients poll `GET /api/boards/:boardId/ai/jobs/:jobId`. On `completed`, `POST /api/boards/:boardId/ai/jobs/:jobId/apply` verifies `applied_at IS NULL` and `inputSnapshotHash` (unless `force: true`), marks the job applied, and the client executes `applyAiProposalToDoc(provider.doc, proposal, LOCAL_EDIT_ORIGIN)` so AI outputs become normal, synced, undoable Yjs objects.
 
+- **Comments, Indicators & Notifications (`feature/m5-comment-ux`, local):**
+  - `GET /api/boards/:boardId/comments/summary` executes a single indexed `GROUP BY object_id` query on D1 `comments` (`read` permission required) to return `{ counts }`, which a separate memoized `CommentIndicatorLayer` (`<Layer>`) renders as LOD-aware `CommentIndicatorBadge` pills only on visible objects with comments, keeping `CanvasObjectLayer` and all six object renderers free of comment props.
+  - `NotificationsMenu` polls `GET /api/notifications` (`3.5 s`), tracks seen IDs to display in-app toast alerts only for newly arrived unread mentions, and navigates directly to the target board and object thread on click.
+
 ---
 
 ## 6. Canvas Performance Architecture (Local G2 Phase 1 & 2)

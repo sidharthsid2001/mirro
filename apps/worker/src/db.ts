@@ -557,6 +557,30 @@ export async function listBoardMembers(
   }));
 }
 
+export async function listBoardCommentCounts(
+  db: D1Database,
+  boardId: string,
+): Promise<Record<string, number>> {
+  const res = await db
+    .prepare(
+      `SELECT object_id, COUNT(*) AS comment_count
+       FROM comments
+       WHERE board_id = ? AND deleted_at IS NULL
+       GROUP BY object_id`,
+    )
+    .bind(boardId)
+    .all<{ object_id: string; comment_count: number }>();
+
+  const counts: Record<string, number> = {};
+  for (const row of res.results) {
+    const count = Number(row.comment_count);
+    if (count > 0) {
+      counts[row.object_id] = count;
+    }
+  }
+  return counts;
+}
+
 export async function listObjectComments(
   db: D1Database,
   boardId: string,

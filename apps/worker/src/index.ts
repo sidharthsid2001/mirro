@@ -33,6 +33,7 @@ import {
   getCommentById,
   getWorkspaceMemberRole,
   issueWsTicket,
+  listBoardCommentCounts,
   listBoardMembers,
   listBoardsInWorkspace,
   listNotificationsForUser,
@@ -317,6 +318,15 @@ app.get('/api/boards/:boardId/members', async (c) => {
   }
   const members = await listBoardMembers(c.env.DB, authorized.boardId);
   return c.json({ members });
+});
+
+app.get('/api/boards/:boardId/comments/summary', async (c) => {
+  const authorized = await authorizeBoardAction(c, c.req.param('boardId'), 'read');
+  if (authorized instanceof Response) {
+    return authorized;
+  }
+  const counts = await listBoardCommentCounts(c.env.DB, authorized.boardId);
+  return c.json({ counts });
 });
 
 app.get('/api/boards/:boardId/objects/:objectId/comments', async (c) => {

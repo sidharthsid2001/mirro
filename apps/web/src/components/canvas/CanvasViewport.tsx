@@ -27,11 +27,17 @@ import { CanvasContextMenu } from './CanvasContextMenu';
 import { CanvasStage, type ConnectorDraft, type MarqueeBox } from './CanvasStage';
 import { CanvasToolbar, type ActiveTool } from './CanvasToolbar';
 
+const EMPTY_COMMENT_COUNTS: Record<string, number> = {};
+
 interface CanvasViewportProps {
   provider: MirroBoardProvider;
   objects: CanvasObject[];
   collaborators: CollaboratorPresence[];
   undoState: UndoState;
+  commentCounts?: Record<string, number>;
+  externalSelectedObjectId?: string | null;
+  onExternalSelectionApplied?: () => void;
+  onOpenComments?: (objectId: string) => void;
   onSelectionChange?: (ids: string[]) => void;
 }
 
@@ -66,6 +72,10 @@ export function CanvasViewport({
   objects,
   collaborators,
   undoState,
+  commentCounts = EMPTY_COMMENT_COUNTS,
+  externalSelectedObjectId,
+  onExternalSelectionApplied,
+  onOpenComments,
   onSelectionChange,
 }: CanvasViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -109,6 +119,15 @@ export function CanvasViewport({
     provider.setLocalSelection(selectedIds);
     onSelectionChange?.(selectedIds);
   }, [provider, selectedIds, onSelectionChange]);
+
+  // Apply external object selection (e.g. from notification navigation or comment badge click)
+  useEffect(() => {
+    if (!externalSelectedObjectId) {
+      return;
+    }
+    setSelectedIds([externalSelectedObjectId]);
+    onExternalSelectionApplied?.();
+  }, [externalSelectedObjectId, onExternalSelectionApplied]);
 
   // Prune deleted IDs from selection
   useEffect(() => {
@@ -536,6 +555,7 @@ export function CanvasViewport({
           objects={visibleObjects}
           selectedIds={selectedIds}
           draggable={activeTool === 'select' && !isPanMode}
+          commentCounts={commentCounts}
           collaborators={collaborators}
           marquee={marquee}
           connectorDraft={connectorDraft}
@@ -549,6 +569,7 @@ export function CanvasViewport({
           onDragConnectorEnd={handleDragConnectorEnd}
           onTransformObjectEnd={handleTransformObjectEnd}
           onStartEdit={setEditingId}
+          onOpenComments={onOpenComments}
         />
 
         <CanvasContextMenu

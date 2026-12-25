@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BoardIdSchema,
   HealthResponseSchema,
@@ -31,6 +31,7 @@ import {
   LatestRequestController,
   createBoardApi,
   createWorkspaceApi,
+  fetchBoardCommentCounts,
   fetchWorkspaceBoards,
   fetchWorkspaces,
   type BoardInfo,
@@ -129,6 +130,8 @@ export function App() {
   const [boardsError, setBoardsError] = useState<string | null>(null);
   const [workspaceDrawerOpen, setWorkspaceDrawerOpen] = useState<boolean>(false);
   const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
+  const [commentCounts, setCommentCounts] = useState<Record<string, number>>({});
+  const [externalSelectedObjectId, setExternalSelectedObjectId] = useState<string | null>(null);
 
   // Landing screen state
   const [displayNameInput, setDisplayNameInput] = useState<string>(
@@ -151,15 +154,18 @@ export function App() {
   const mountedRef = useRef<boolean>(true);
   const workspacesRequestRef = useRef<LatestRequestController>(new LatestRequestController());
   const boardsRequestRef = useRef<LatestRequestController>(new LatestRequestController());
+  const commentCountsRequestRef = useRef<LatestRequestController>(new LatestRequestController());
 
   useEffect(() => {
     mountedRef.current = true;
     const wsGuard = workspacesRequestRef.current;
     const boardsGuard = boardsRequestRef.current;
+    const commentCountsGuard = commentCountsRequestRef.current;
     return () => {
       mountedRef.current = false;
       wsGuard.invalidate();
       boardsGuard.invalidate();
+      commentCountsGuard.invalidate();
     };
   }, []);
 
@@ -335,6 +341,54 @@ export function App() {
   }, [boardId, allowAnonWs]);
 
   const canConnect = Boolean(activeBoardId) && (Boolean(authToken) || allowAnonWs === true);
+
+  const loadCommentCounts = useMemo(
+    () => async (tokenToUse: string, targetBoardId: string | null) => {
+      const guard = commentCountsRequestRef.current;
+      if (!tokenToUse || !targetBoardId) {
+        guard.invalidate();
+        setCommentCounts({});
+        return;
+      }
+      const { requestId, signal } = guard.begin();
+      try {
+        const nextCounts = await fetchBoardCommentCounts(tokenToUse, targetBoardId, fetch, signal);
+        if (!mountedRef.current || !guard.isCurrent(requestId)) {
+          return;
+        }
+        setCommentCounts((prev) => {
+          const prevKeys = Object.keys(prev);
+          const nextKeys = Object.keys(nextCounts);
+          if (
+            prevKeys.length === nextKeys.length &&
+            nextKeys.every((k) => prev[k] === nextCounts[k])
+          ) {
+            return prev;
+          }
+          return nextCounts;
+        });
+      } catch {
+        // Ignore transient polling or abort errors
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setCommentCounts({});
+    if (!authToken || !activeBoardId) {
+      commentCountsRequestRef.current.invalidate();
+      return;
+    }
+    void loadCommentCounts(authToken, activeBoardId);
+    const timer = window.setInterval(() => {
+      void loadCommentCounts(authToken, activeBoardId);
+    }, 5000);
+    return () => {
+      window.clearInterval(timer);
+      commentCountsRequestRef.current.invalidate();
+    };
+  }, [authToken, activeBoardId, loadCommentCounts]);
 
   useEffect(() => {
     if (!canConnect || !activeBoardId || allowAnonWs === null) {
@@ -549,6 +603,7 @@ export function App() {
   };
 
   const handleSignOut = () => {
+    commentCountsRequestRef.current.invalidate();
     workspacesRequestRef.current.invalidate();
     boardsRequestRef.current.invalidate();
     clearStoredSession(sessionStorage);
@@ -566,6 +621,8 @@ export function App() {
     setBoards([]);
     setBoardsLoading(false);
     setBoardsError(null);
+    setCommentCounts({});
+    setExternalSelectedObjectId(null);
     setWorkspaceDrawerOpen(false);
     setShareModalOpen(false);
     setRole(null);
@@ -598,6 +655,16 @@ export function App() {
     }
     return 'pill pill-warn';
   }, [status]);
+
+  const handleExternalSelectionApplied = useCallback(() => {
+    setExternalSelectedObjectId(null);
+  }, []);
+
+  const handleOpenComments = useCallback((objectId: string) => {
+    setExternalSelectedObjectId(objectId);
+    setSelectedIds([objectId]);
+    setRightPanel('comments');
+  }, []);
 
   const activeWorkspace = useMemo(
     () => workspaces.find((ws) => ws.id === selectedWorkspaceId) ?? null,
@@ -803,9 +870,13 @@ export function App() {
           </span>
           <NotificationsMenu
             authToken={authToken}
-            onNavigateToObject={(targetBoardId, _objectId) => {
+            onNavigateToObject={(targetBoardId, targetObjectId) => {
               if (targetBoardId !== activeBoardId) {
                 handleSelectBoard(targetBoardId, selectedWorkspaceId);
+              }
+              if (targetObjectId) {
+                setExternalSelectedObjectId(targetObjectId);
+                setSelectedIds([targetObjectId]);
               }
               setRightPanel('comments');
             }}
@@ -869,6 +940,10 @@ export function App() {
             objects={objects}
             collaborators={collaborators}
             undoState={undoState}
+            commentCounts={commentCounts}
+            externalSelectedObjectId={externalSelectedObjectId}
+            onExternalSelectionApplied={handleExternalSelectionApplied}
+            onOpenComments={handleOpenComments}
             onSelectionChange={setSelectedIds}
           />
         )}
@@ -886,6 +961,7 @@ export function App() {
             authToken={authToken}
             role={role}
             selectedObjectId={selectedIds[0] ?? null}
+            onCommentsChanged={() => void loadCommentCounts(authToken, activeBoardId)}
             onClose={() => setRightPanel('none')}
           />
         )}

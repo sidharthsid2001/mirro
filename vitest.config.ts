@@ -19,6 +19,7 @@ export default defineConfig({
             'tests/session-auth.test.ts',
             'tests/workspace-sharing.test.ts',
             'tests/viewport-culling.test.ts',
+            'tests/comment-indicators.test.ts',
           ],
           environment: 'node',
         },

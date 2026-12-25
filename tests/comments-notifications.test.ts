@@ -212,4 +212,82 @@ describe('Phase 5: Comments, Mentions & Notifications', () => {
     ).json()) as { unreadCount: number };
     expect(afterRead.unreadCount).toBe(0);
   });
+
+  it('returns board-scoped comment counts per object and enforces read/cross-board permissions', async () => {
+    const s1 = await createEvalBoard();
+    const s2 = await createEvalBoard();
+
+    // Create two objects on board 1
+    const objARes = await SELF.fetch(`https://example.com/api/boards/${s1.board_id}/objects`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${s1.owner_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'sticky', x: 10, y: 10, w: 180, h: 120, text: 'Obj A' }),
+    });
+    const { id: objA } = (await objARes.json()) as { id: string };
+
+    const objBRes = await SELF.fetch(`https://example.com/api/boards/${s1.board_id}/objects`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${s1.owner_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'rect', x: 240, y: 10, w: 180, h: 120, text: 'Obj B' }),
+    });
+    const { id: objB } = (await objBRes.json()) as { id: string };
+
+    // Initially empty
+    const emptySummary = await SELF.fetch(
+      `https://example.com/api/boards/${s1.board_id}/comments/summary`,
+      { headers: { Authorization: `Bearer ${s1.viewer_token}` } },
+    );
+    expect(emptySummary.status).toBe(200);
+    expect(await emptySummary.json()).toEqual({ counts: {} });
+
+    // 1 comment + 1 reply on objA, 1 comment on objB
+    const c1Res = await SELF.fetch(
+      `https://example.com/api/boards/${s1.board_id}/objects/${objA}/comments`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${s1.owner_token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: 'First on A' }),
+      },
+    );
+    const { comment: c1 } = (await c1Res.json()) as { comment: { id: string } };
+
+    await SELF.fetch(`https://example.com/api/boards/${s1.board_id}/comments/${c1.id}/replies`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${s1.editor_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: 'Reply on A' }),
+    });
+
+    await SELF.fetch(`https://example.com/api/boards/${s1.board_id}/objects/${objB}/comments`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${s1.commenter_token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ body: 'First on B' }),
+    });
+
+    const summaryRes = await SELF.fetch(
+      `https://example.com/api/boards/${s1.board_id}/comments/summary`,
+      { headers: { Authorization: `Bearer ${s1.viewer_token}` } },
+    );
+    expect(summaryRes.status).toBe(200);
+    expect(await summaryRes.json()).toEqual({
+      counts: {
+        [objA]: 2,
+        [objB]: 1,
+      },
+    });
+
+    // Unauthenticated and cross-board access are rejected
+    const unauth = await SELF.fetch(
+      `https://example.com/api/boards/${s1.board_id}/comments/summary`,
+    );
+    expect(unauth.status).toBe(401);
+
+    const crossBoard = await SELF.fetch(
+      `https://example.com/api/boards/${s1.board_id}/comments/summary`,
+      { headers: { Authorization: `Bearer ${s2.owner_token}` } },
+    );
+    expect(crossBoard.status).toBe(403);
+  });
 });

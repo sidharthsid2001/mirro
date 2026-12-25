@@ -25,7 +25,7 @@ Distributed teams brainstorming on an infinite canvas need low-latency multi-use
 - **Realtime Collaboration (M3):** Yjs CRDT document synchronization over WebSockets coordinated by per-board Cloudflare Durable Objects, live collaborator presence and rAF-throttled cursors, disconnect cleanup, IndexedDB offline persistence, and automatic CRDT merge on reconnect.
 - **Authentication, Workspaces & Sharing (M1):** Lightweight session creation, workspace and board management, share-link creation/redemption/revocation, and server-enforced `owner`, `editor`, `commenter`, and `viewer` permissions.
 - **Durable Persistence & Version History (M4):** Incremental Yjs update log + checksum-verified snapshots in Durable Object SQLite, crash-safe compaction, named checkpoints, and historical restore synchronized to connected clients.
-- **Comments, Mentions & Notifications (M5):** Object-attached comment threads and replies, `@mentions` of board members, and in-app unread notifications.
+- **Comments, Mentions & Notifications (M5):** Object-attached comment threads and replies, `@mentions` of board members (on both comments and replies), in-app unread notification polling + toast alerts, and canvas comment-count indicator badges (`feature/m5-comment-ux`, local).
 - **AI Facilitator (M6):** Asynchronous Gemini Interactions API jobs for sticky-note clustering, text-to-editable-diagram generation, and board summaries/action items, applied directly into the shared Yjs document with undo/redo support.
 - **2,000-Object Canvas Performance (G2 — Local):** Viewport culling with `200 px` overscan, memoized object layers, and 3-tier zoom-aware Level of Detail (`full`, `simplified`, `overview`) achieving ~60 FPS across `100%`, `Fit-to-content`, and `10%` minimum zoom locally.
 
@@ -115,7 +115,7 @@ All scripts are defined in root [package.json](./package.json):
 - **Sharing & Members:** `GET /api/boards/:boardId/members`, `POST /api/boards/:boardId/shares`, `DELETE /api/boards/:boardId/shares/:shareId`, `POST /api/shares/redeem`
 - **Realtime:** `POST /api/boards/:boardId/ws-ticket`, `GET /api/boards/:boardId/ws` (WebSocket upgrade)
 - **History:** `GET/POST /api/boards/:boardId/snapshots`, `POST /api/boards/:boardId/snapshots/:snapshotId/restore`
-- **Comments & Notifications:** `GET/POST /api/boards/:boardId/objects/:objectId/comments`, `POST /api/boards/:boardId/comments/:commentId/replies`, `PATCH/DELETE /api/boards/:boardId/comments/:commentId`, `GET /api/notifications`, `POST /api/notifications/:notificationId/read`, `POST /api/notifications/read-all`
+- **Comments & Notifications:** `GET /api/boards/:boardId/comments/summary`, `GET/POST /api/boards/:boardId/objects/:objectId/comments`, `POST /api/boards/:boardId/comments/:commentId/replies`, `PATCH/DELETE /api/boards/:boardId/comments/:commentId`, `GET /api/notifications`, `POST /api/notifications/:notificationId/read`, `POST /api/notifications/read-all`
 - **AI Facilitator:** `POST /api/boards/:boardId/ai/jobs`, `GET /api/boards/:boardId/ai/jobs/:jobId`, `POST /api/boards/:boardId/ai/jobs/:jobId/apply`
 - **Health:** `GET /api/health`
 
@@ -145,18 +145,18 @@ Mirro enforces four roles server-side on both HTTP routes and WebSocket ticket i
 
 ## 12. Performance Benchmark Results (Local Headless Chrome)
 
-Measured locally against `apps/web/dist` served via `wrangler dev` in `HeadlessChrome/159.0.0.0` (`1366x840`, `dpr: 1`, 16 cores / 16 GB RAM) on a **2,000-object board** (`700` sticky, `450` rect, `300` ellipse, `300` text, `150` connector, `100` frame). **Note:** These measurements reflect the local `feature/g2-canvas-performance-phase2` (`834ab84`) build, not the currently deployed `a4a386d` production Worker.
+Measured locally against `apps/web/dist` served via `wrangler dev` in `HeadlessChrome/159.0.0.0` (`1366x840`, `dpr: 1`, 16 cores / 16 GB RAM) on a **2,000-object board** (`700` sticky, `450` rect, `300` ellipse, `300` text, `150` connector, `100` frame). **Note:** These are local HeadlessChrome benchmarks on the `feature/g2-canvas-performance-phase2` (`834ab84`) and `feature/m5-comment-ux` builds, not production measurements on the deployed `a4a386d` Worker.
 
-| Scenario                                        | Pre-G2 Baseline (`7d2c360`)  | G2 Phase 2 (`834ab84`)                             |
-| ----------------------------------------------- | ---------------------------- | -------------------------------------------------- |
-| **Cold Initial Render (3 runs)**                | `558–672 ms`                 | `436–448 ms`                                       |
-| **Warm Initial Render (3 runs)**                | `541–729 ms`                 | `200–216 ms`                                       |
-| **Horizontal Pan (`100%` zoom)**                | `8.8–10.1 FPS` (`99–114 ms`) | `60.6–60.9 FPS` (`16.43–16.50 ms`, `0` long tasks) |
-| **Diagonal Pan (`100%` zoom)**                  | `9.0–10.1 FPS` (`99–111 ms`) | `60.1–60.7 FPS` (`16.47–16.65 ms`, `0` long tasks) |
-| **Zooming**                                     | `15.0–16.3 FPS` (`61–67 ms`) | `60.0–60.1 FPS` (`16.63–16.66 ms`, `0` long tasks) |
-| **Combined Pan + Zoom**                         | `10.8–10.9 FPS` (`92 ms`)    | `60.0–60.3 FPS` (`16.58–16.66 ms`, `0` long tasks) |
-| **Fit-to-Content (`10%` zoom, 2,000 visible)**  | `7.4 FPS` (Phase 1)          | `59.9 FPS` (`16.69 ms` mean, one `49.9 ms` spike)  |
-| **Minimum Zoom (`0.1` / `10%`, 2,000 visible)** | `8.0 FPS` (Phase 1)          | `60.8 FPS` (`16.43 ms` mean, `0` long tasks)       |
+| Scenario                                        | Pre-G2 Baseline (`7d2c360`)  | Isolated G2 Phase 2 (`834ab84`)                    | M5-Integrated (`feature/m5-comment-ux`)                                            |
+| ----------------------------------------------- | ---------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| **Cold Initial Render (3 runs)**                | `558–672 ms`                 | `436–448 ms`                                       | `558–684 ms`                                                                       |
+| **Warm Initial Render (3 runs)**                | `541–729 ms`                 | `200–216 ms`                                       | `216–250 ms`                                                                       |
+| **Horizontal Pan (`100%` zoom)**                | `8.8–10.1 FPS` (`99–114 ms`) | `60.6–60.9 FPS` (`16.43–16.50 ms`, `0` long tasks) | `60.1–61.3 FPS` (`16.31–16.65 ms`, `0` long tasks; `60.9 FPS` in zoom-level check) |
+| **Diagonal Pan (`100%` zoom)**                  | `9.0–10.1 FPS` (`99–111 ms`) | `60.1–60.7 FPS` (`16.47–16.65 ms`, `0` long tasks) | `60.1–60.5 FPS` (`16.53–16.64 ms`, `0` long tasks)                                 |
+| **Zooming**                                     | `15.0–16.3 FPS` (`61–67 ms`) | `60.0–60.1 FPS` (`16.63–16.66 ms`, `0` long tasks) | `60.0–60.4 FPS` (`16.56–16.66 ms`, `0` long tasks)                                 |
+| **Combined Pan + Zoom**                         | `10.8–10.9 FPS` (`92 ms`)    | `60.0–60.3 FPS` (`16.58–16.66 ms`, `0` long tasks) | `60.0 FPS` (`16.66–16.67 ms`, `0` long tasks)                                      |
+| **Fit-to-Content (`10%` zoom, 2,000 visible)**  | `7.4 FPS` (Phase 1)          | `59.9 FPS` (`16.69 ms` mean, one `49.9 ms` spike)  | `59.7 FPS` (`16.75 ms` mean, `52 ms` long-task/frame spike)                        |
+| **Minimum Zoom (`0.1` / `10%`, 2,000 visible)** | `8.0 FPS` (Phase 1)          | `60.8 FPS` (`16.43 ms` mean, `0` long tasks)       | `49.1 FPS` (`20.36 ms` mean, `10.9%` > `33.33 ms`, `0` long tasks)                 |
 
 ---
 
@@ -176,6 +176,7 @@ Measured locally against `apps/web/dist` served via `wrangler dev` in `HeadlessC
 - **Workstream A:** Authenticated landing screen, resumable onboarding, URL token capture/cleanup, and `401` session recovery.
 - **Workstream B:** Workspace/board drawer, share-link creation/redemption/revocation, and board-member role display.
 - **G2 Phase 1 & 2:** Viewport culling and zoom-aware LOD achieving ~60 FPS at 2,000 objects across `100%`, `Fit`, and `10%` zoom.
+- **M5 Comment UX Hardening (`feature/m5-comment-ux`, local):** Canvas speech-bubble comment indicators (clicking opens the object's `CommentsPanel` thread), background notification polling with in-app toast alerts (deduplicated across reloads), direct notification-to-object-thread navigation, and reply `@mentions`.
 
 ### Known Limitations
 

@@ -19,6 +19,7 @@ import {
   createBoardApi,
   createBoardShareLink,
   createWorkspaceApi,
+  fetchBoardCommentCounts,
   fetchBoardMembers,
   fetchWorkspaceBoards,
   fetchWorkspaces,
@@ -417,5 +418,38 @@ describe('Workstream B: Workspace, board & sharing client helpers', () => {
       hadExplicitBoardParam: true,
     });
     expect(evalReplaced).toEqual(['https://mirro.example/?board=eval-b1']);
+  });
+
+  it('fetches board-scoped comment summary counts and prevents stale board count overwrites', async () => {
+    const guard = new LatestRequestController();
+    let resolveBoardA!: (value: Response) => void;
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes('/board-a/comments/summary')) {
+        return new Promise<Response>((r) => {
+          resolveBoardA = r;
+        });
+      }
+      if (url.includes('/board-b/comments/summary')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ counts: { 'obj-b1': 4 } }), { status: 200 }),
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const reqA = guard.begin();
+    const pA = fetchBoardCommentCounts('tok-1', 'board-a', fetchMock, reqA.signal);
+
+    const reqB = guard.begin();
+    const pB = fetchBoardCommentCounts('tok-1', 'board-b', fetchMock, reqB.signal);
+    const countsB = await pB;
+    expect(guard.isCurrent(reqB.requestId)).toBe(true);
+    expect(countsB).toEqual({ 'obj-b1': 4 });
+
+    resolveBoardA(new Response(JSON.stringify({ counts: { 'obj-a1': 2 } }), { status: 200 }));
+    await pA;
+    expect(guard.isCurrent(reqA.requestId)).toBe(false);
   });
 });

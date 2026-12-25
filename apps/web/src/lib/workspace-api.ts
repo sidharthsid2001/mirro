@@ -221,6 +221,26 @@ export async function revokeBoardShareLink(
   }
 }
 
+export async function fetchBoardCommentCounts(
+  authToken: string,
+  boardId: string,
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal,
+): Promise<Record<string, number>> {
+  const res = await fetchImpl(`/api/boards/${encodeURIComponent(boardId)}/comments/summary`, {
+    headers: { Authorization: `Bearer ${authToken}` },
+    signal,
+  });
+  if (!res.ok) {
+    throw new ApiRequestError(
+      await readErrorMessage(res, 'Failed to load comment summary'),
+      res.status,
+    );
+  }
+  const data = (await res.json()) as { counts?: Record<string, number> };
+  return data.counts ?? {};
+}
+
 export function buildShareUrl(locationHref: string, shareToken: string): string {
   const url = new URL(locationHref);
   url.search = '';

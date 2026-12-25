@@ -6,6 +6,7 @@ import type { CollaboratorPresence } from '../../lib/board-provider';
 import type { CanvasLod, StageSize, ViewportState } from '../../lib/viewport';
 import { CanvasObjectLayer } from './CanvasObjectLayer';
 import { CollaboratorCursorLayer } from './CollaboratorCursor';
+import { CommentIndicatorLayer } from './CommentIndicatorLayer';
 
 export interface MarqueeBox {
   start: Point;
@@ -25,6 +26,7 @@ interface CanvasStageProps {
   objects: CanvasObject[];
   selectedIds: string[];
   draggable: boolean;
+  commentCounts: Record<string, number>;
   collaborators: CollaboratorPresence[];
   marquee: MarqueeBox | null;
   connectorDraft: ConnectorDraft | null;
@@ -38,6 +40,7 @@ interface CanvasStageProps {
   onDragConnectorEnd: (id: string, dx: number, dy: number) => void;
   onTransformObjectEnd: (id: string, node: Konva.Node) => void;
   onStartEdit: (id: string) => void;
+  onOpenComments?: (id: string) => void;
 }
 
 export function CanvasStage({
@@ -48,6 +51,7 @@ export function CanvasStage({
   objects,
   selectedIds,
   draggable,
+  commentCounts,
   collaborators,
   marquee,
   connectorDraft,
@@ -61,6 +65,7 @@ export function CanvasStage({
   onDragConnectorEnd,
   onTransformObjectEnd,
   onStartEdit,
+  onOpenComments,
 }: CanvasStageProps) {
   const objectLayerRef = useRef<Konva.Layer | null>(null);
 
@@ -127,6 +132,15 @@ export function CanvasStage({
           />
         )}
       </Layer>
+
+      {/* Separate lightweight layer for object comment indicator badges */}
+      <CommentIndicatorLayer
+        objects={objects}
+        viewport={viewport}
+        lod={lod}
+        commentCounts={commentCounts}
+        onOpenComments={onOpenComments}
+      />
 
       {/* Ephemeral collaborator cursors rendered in screen space */}
       <CollaboratorCursorLayer collaborators={collaborators} viewport={viewport} />
