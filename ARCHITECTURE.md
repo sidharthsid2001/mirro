@@ -108,3 +108,17 @@ _(Implemented on `feature/g2-canvas-performance-phase2` / `docs/assessment-readi
   - Zoom & Combined Pan+Zoom: `60.0–60.3 FPS`, `0` long tasks
   - Fit-to-content (`10%`, 2,000 visible): `59.9 FPS` (one `49.9 ms` frame spike)
   - Minimum zoom (`0.1` / `10%`, 2,000 visible): `60.8 FPS`, `0` long tasks
+
+---
+
+## 7. G1 Export & Templates Architecture (`feature/g1-export-templates`, Local)
+
+_(Implemented and locally verified on `feature/g1-export-templates`; not yet deployed to `84ae822` production.)_
+
+- **Complete-Board Export (`apps/web/src/lib/export.ts`):**
+  - Reads the complete `objects` array rather than the viewport-culled `visibleObjects` slice and renders at full detail regardless of zoom LOD.
+  - **SVG (`serializeBoardToSvg`):** Pure TypeScript XML serializer supporting all 6 object types, `escapeXml`, rotation transforms, connector arrowheads, frame header tabs, and sanitized `<title>` metadata.
+  - **PNG (`exportBoardToPngBlob`):** Renders into a detached offscreen `Konva.Stage` with `computeSafeExportScale` clamping/guarding against browser canvas dimension and area limits (`ExportLimitError`).
+  - **PDF (`buildPdfFromJpeg`):** Pure TypeScript PDF 1.4 generator embedding a `/DCTDecode` JPEG stream fitted to A4 Landscape or Portrait with `36 pt` margins.
+- **Collaborative Templates (`apps/web/src/lib/templates.ts`):**
+  - `insertTemplateIntoBoard` checks `canPerformBoardAction(role, 'edit')`, computes a non-overlapping `origin` to the right of existing objects via `computeTemplateOrigin`, and creates all template objects inside a single `doc.transact(..., LOCAL_EDIT_ORIGIN)` call bracketed by `undoManager.stopCapturing()` in `BoardActionMenus.tsx` so collaborators receive one atomic update and the entire template is one-step undoable/redoable.

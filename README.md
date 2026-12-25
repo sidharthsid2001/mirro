@@ -171,12 +171,21 @@ Measured locally against `apps/web/dist` served via `wrangler dev` in `HeadlessC
 - **M5:** Comments, replies, `@mentions`, notification delivery/read, viewer `403` enforcement, and cross-board isolation passed.
 - **M6 (Gemini):** One live production clustering job (`6d3eb807-c0ae-4377-a668-c3e02df478d1`) completed in `9.14 s` using `gemini-3.5-flash-lite` (`Proposed Clusters (1): User Onboarding and Registration (3 notes)`), and Viewer `403` was confirmed. Proposal application, post-apply Yjs sync, and undo/redo were not executed in that production run because the automation script queried `'Apply to Board'` instead of `'Apply to Canvas'`. _(Full Apply + 2-browser sync + undo/redo passed in earlier local live-Gemini verification.)_
 
-### Verified Locally Only (`834ab84`, Pending Deployment)
+### Verified on Live Production (`84ae822`)
 
-- **Workstream A:** Authenticated landing screen, resumable onboarding, URL token capture/cleanup, and `401` session recovery.
-- **Workstream B:** Workspace/board drawer, share-link creation/redemption/revocation, and board-member role display.
-- **G2 Phase 1 & 2:** Viewport culling and zoom-aware LOD achieving ~60 FPS at 2,000 objects across `100%`, `Fit`, and `10%` zoom.
-- **M5 Comment UX Hardening (`feature/m5-comment-ux`, local):** Canvas speech-bubble comment indicators (clicking opens the object's `CommentsPanel` thread), background notification polling with in-app toast alerts (deduplicated across reloads), direct notification-to-object-thread navigation, and reply `@mentions`.
+- **M1–M6 & Evaluator API:** Authentication, 4-role enforcement, anonymous WebSocket rejection, `POST /api/eval/session` (`200`), `GET /api/boards/:boardId/objects` (`200`), `POST` (`201`/`403`), `PATCH` (`200`/`403`), one-time `ws-ticket` issuance, two-browser Yjs sync, Workstream A onboarding, Workstream B workspace/share UI, M5 comment indicators & mention notifications, and live Gemini clustering (`gemini-3.5-flash-lite`) are verified on production.
+
+### Verified Locally Only (`feature/g1-export-templates`, Pending Deployment)
+
+- **G1 Board Export (`apps/web/src/lib/export.ts`):**
+  - **PNG:** Offscreen full-detail Konva stage rendering of all board objects (independent of viewport culling and LOD) with safe dimension/area limits (`MAX_EXPORT_DIMENSION = 16384`, `MAX_EXPORT_AREA = 64,000,000`).
+  - **SVG:** Dedicated XML-escaped serializer (`serializeBoardToSvg`) supporting all six object types (`sticky`, `rect`, `ellipse`, `text`, `connector`, `frame`), rotation, arrowheads, and full-board `viewBox` bounds.
+  - **PDF:** Zero-dependency local PDF 1.4 generator (`buildPdfFromJpeg`) embedding high-resolution raster output fitted to A4 Portrait or Landscape pages with margins.
+- **G1 Templates (`apps/web/src/lib/templates.ts`):**
+  - **Retrospective** (`3` frames + `6` starter stickies = `9` objects) and **User Journey** (`1` frame + `9` stage/row rects + `20` stickies + `4` connectors = `34` objects).
+  - Inserted atomically inside a single `Y.Doc` transaction (`LOCAL_EDIT_ORIGIN`) with `UndoManager.stopCapturing()` so the entire template is one-step undoable/redoable, positioned non-overlapping relative to existing objects, and restricted to `owner`/`editor` roles.
+  - **UI (`apps/web/src/components/BoardActionMenus.tsx`):** Compact `Templates` and `Export` dropdown menus in the topbar with loading, completion, and error feedback.
+  - **Automated & Local Browser Verification:** `14` test files / `82` tests passing (including `tests/export-templates.test.ts`), plus local HeadlessChrome verification of PNG/SVG/PDF exports (including off-screen culled objects) and 2,000-object G2 pan/zoom (`60.8–61.0 FPS` across `100%`, `Fit`, and `10%` zoom).
 
 ### Known Limitations
 

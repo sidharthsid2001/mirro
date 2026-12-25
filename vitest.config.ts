@@ -20,6 +20,7 @@ export default defineConfig({
             'tests/workspace-sharing.test.ts',
             'tests/viewport-culling.test.ts',
             'tests/comment-indicators.test.ts',
+            'tests/export-templates.test.ts',
           ],
           environment: 'node',
         },

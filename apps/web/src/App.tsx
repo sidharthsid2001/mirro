@@ -13,6 +13,7 @@ import {
   type ConnectionStatus,
   type UndoState,
 } from './lib/board-provider';
+import { BoardActionMenus } from './components/BoardActionMenus';
 import {
   OnboardingAuthError,
   SESSION_BOARD_KEY,
@@ -880,6 +881,12 @@ export function App() {
               }
               setRightPanel('comments');
             }}
+          />
+          <BoardActionMenus
+            provider={provider}
+            role={role}
+            boardTitle={activeBoardTitle}
+            objects={objects}
           />
           <button
             type="button"
